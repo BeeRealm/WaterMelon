@@ -1,0 +1,87 @@
+name: WaterMelon Release (Linux)
+
+on:
+  push:
+    branches: [master]
+    paths-ignore:
+      - "**.md"
+      - "assets/**"
+      - "docs/**"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish/update"
+        required: false
+        default: "nightly"
+        type: string
+
+concurrency:
+  group: watermelon-release-linux
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # Fat LTO OOMs 16 GB runners; thin LTO gives great perf with fast links.
+  CARGO_PROFILE_RELEASE_LTO: thin
+
+jobs:
+  build_linux:
+    name: Build WaterMelon (Linux x64-v3)
+    # Set repository variable WATERMELON_RUNNER=["self-hosted","linux","x64","beerealm"]
+    # to build on the BeeRealm dedicated server without burning org Actions minutes.
+    runs-on: ${{ fromJSON(vars.WATERMELON_RUNNER || '["ubuntu-26.04"]') }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Rust stable
+        run: |
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          else
+            rustup update stable && rustup default stable
+          fi
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: watermelon-linux-x64-v3
+
+      - name: Build release binary
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64-v3"
+        run: |
+          JOBS=$(nproc)
+          if [ "$JOBS" -gt 12 ]; then JOBS=12; fi
+          if [ "$JOBS" -lt 2 ]; then JOBS=2; fi
+          echo "Building with -j $JOBS"
+          cargo build --release --locked -j "$JOBS"
+
+      - name: Package binary + checksum
+        run: |
+          mkdir -p dist
+          cp target/release/pumpkin dist/watermelon-X64-v3-Linux
+          cd dist
+          sha256sum watermelon-X64-v3-Linux > watermelon-X64-v3-Linux.sha256
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || 'nightly' }}
+          name: "WaterMelon ${{ inputs.tag || 'Nightly' }} (Linux x64-v3)"
+          prerelease: true
+          make_latest: "true"
+          files: |
+            dist/watermelon-X64-v3-Linux
+            dist/watermelon-X64-v3-Linux.sha256
+          body: |
+            Build optimizado solo para **Linux x86-64-v3** (`ubuntu-26.04` / GLIBC 2.43).
+
+            - Commit: `${{ github.sha }}`
+            - Fecha: `${{ github.event.head_commit.timestamp || 'manual' }}`
+            - `CARGO_PROFILE_RELEASE_LTO=thin`
