@@ -235,6 +235,10 @@ pub fn apply_attributes(living: &LivingEntity, packed: &[NbtTag]) {
     }
 }
 
+/// Attack speed sent to Java 1.9+ clients while `legacy_combat` is enabled
+/// so the client-side attack cooldown indicator bar stays hidden.
+pub const LEGACY_ATTACK_SPEED: f64 = 24.0;
+
 /// Send updates for multiple attributes in a single packet for the given living entity.
 pub fn send_attribute_updates_for_living(
     living: &crate::entity::living::LivingEntity,
@@ -249,6 +253,9 @@ pub fn send_attribute_updates_for_living(
     use pumpkin_protocol::java::client::play::CUpdateAttributes as JePacket;
     use pumpkin_protocol::java::client::play::Property as JeProperty;
 
+    let legacy_combat_player = living.entity.entity_type == &EntityType::PLAYER
+        && crate::entity::knockback::active().legacy_combat;
+
     let mut je_properties: Vec<JeProperty> = Vec::with_capacity(attributes.len());
     let mut be_attributes: Vec<BeAttribute> = Vec::with_capacity(attributes.len());
 
@@ -257,6 +264,17 @@ pub fn send_attribute_updates_for_living(
         let effective_value = living.get_attribute_value(&attribute);
 
         if attribute.client_syncable {
+            // In 1.8 legacy combat, spoof a high attack_speed without weapon modifiers
+            // to Java clients only (leaving stored attributes/NBT untouched).
+            if legacy_combat_player && attribute.id == Attributes::ATTACK_SPEED.id {
+                je_properties.push(JeProperty::new(
+                    VarInt(i32::from(attribute.id)),
+                    LEGACY_ATTACK_SPEED,
+                    Vec::new(),
+                ));
+                continue;
+            }
+
             // Pull modifiers for this attribute
             let mut modifiers = Vec::new();
             if let Some(inst) = living

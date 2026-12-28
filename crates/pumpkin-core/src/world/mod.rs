@@ -3077,6 +3077,12 @@ impl World {
             );
             info!("{}", event.join_message.to_pretty_console());
         }
+        if crate::entity::knockback::active().legacy_combat {
+            crate::entity::attributes::send_attribute_updates_for_living(
+                &player.living_entity,
+                vec![pumpkin_data::attributes::Attributes::ATTACK_SPEED],
+            );
+        }
         server.notify_update_if_op(player);
     }
 

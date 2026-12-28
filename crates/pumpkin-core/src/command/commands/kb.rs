@@ -9,6 +9,16 @@ use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::knockback;
 
+fn sync_attack_speed_for_all(server: &crate::server::Server) {
+    let attrs = [pumpkin_data::attributes::Attributes::ATTACK_SPEED];
+    for player in server.player_list() {
+        crate::entity::attributes::send_attribute_updates_for_living(
+            &player.living_entity,
+            attrs.to_vec(),
+        );
+    }
+}
+
 const DESCRIPTION: &str = "Manage real-time knockback profiles and 1.8 combat settings.";
 const PERMISSION: &str = "watermelon:command.kb";
 
@@ -119,6 +129,7 @@ impl CommandExecutor for SetExecutor {
         let name = StringArgumentType::get(context, ARG_PROFILE)?;
         match knockback::set_active(name) {
             Ok(()) => {
+                sync_attack_speed_for_all(context.server());
                 context.source.send_feedback(
                     TextComponent::text(format!("Active knockback profile set to '{name}'."))
                         .color_named(NamedColor::Green),
@@ -186,6 +197,9 @@ impl CommandExecutor for EditExecutor {
         let value = StringArgumentType::get(context, ARG_VALUE)?;
         match knockback::edit_profile(name, param, value) {
             Ok(_) => {
+                if param == "legacy_combat" {
+                    sync_attack_speed_for_all(context.server());
+                }
                 context.source.send_feedback(
                     TextComponent::text(format!(
                         "Updated '{name}.{param}' = '{value}' (run /kb save to persist)."
@@ -227,6 +241,7 @@ impl CommandExecutor for SaveExecutor {
 impl CommandExecutor for ReloadExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let active = knockback::reload();
+        sync_attack_speed_for_all(context.server());
         context.source.send_feedback(
             TextComponent::text(format!(
                 "Reloaded knockback.toml (active profile: '{active}')."
