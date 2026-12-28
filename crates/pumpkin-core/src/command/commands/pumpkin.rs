@@ -23,7 +23,7 @@ use crate::telemetry::{
 };
 use crate::{GIT_HASH, GIT_HASH_FULL};
 
-const DESCRIPTION: &str = "Display information about Pumpkin.";
+const DESCRIPTION: &str = "Display information about WaterMelon.";
 const PERMISSION: &str = "pumpkin:command.pumpkin";
 const ARG_SERVER_NAME: &str = "name";
 const DEFAULT_ACCOUNTS_URL: &str = "https://accounts.pumpkinmc.org";
@@ -355,59 +355,6 @@ impl CommandExecutor for Executor {
                 .color_named(NamedColor::Gold),
         );
 
-        let github_translation =
-            get_translation_text("pumpkin:commands.pumpkin.github", locale, vec![]);
-        let github_hover_translation =
-            get_translation_text("pumpkin:commands.pumpkin.github.hover", locale, vec![]);
-        msg = msg.add_child(
-            TextComponent::text(github_translation)
-                .click_event(ClickEvent::OpenUrl {
-                    url: Cow::from("https://github.com/Pumpkin-MC/Pumpkin"),
-                })
-                .hover_event(HoverEvent::show_text(TextComponent::text(
-                    github_hover_translation,
-                )))
-                .color_named(NamedColor::Blue)
-                .bold()
-                .underlined(),
-        );
-
-        msg = msg.add_child(TextComponent::text("  "));
-
-        let website_translation =
-            get_translation_text("pumpkin:commands.pumpkin.website", locale, vec![]);
-        let website_hover_translation =
-            get_translation_text("pumpkin:commands.pumpkin.website.hover", locale, vec![]);
-        msg = msg.add_child(
-            TextComponent::text(website_translation)
-                .click_event(ClickEvent::OpenUrl {
-                    url: Cow::from("https://pumpkinmc.org/"),
-                })
-                .hover_event(HoverEvent::show_text(TextComponent::text(
-                    website_hover_translation,
-                )))
-                .color_named(NamedColor::Blue)
-                .bold()
-                .underlined(),
-        );
-
-        msg = msg.add_child(TextComponent::text("  "));
-
-        msg = msg.add_child(
-            TextComponent::text("[Sponsor]")
-                .click_event(ClickEvent::OpenUrl {
-                    url: Cow::from(SPONSOR_URL),
-                })
-                .hover_event(HoverEvent::show_text(TextComponent::text(format!(
-                    "Click to open {SPONSOR_URL}\nRun /pumpkin contributors to see active sponsors"
-                ))))
-                .rainbow()
-                .bold()
-                .underlined(),
-        );
-
-        msg = msg.add_child(TextComponent::text("  "));
-
         msg = msg.add_child(
             TextComponent::text("[Contributors]")
                 .click_event(ClickEvent::RunCommand {
@@ -573,7 +520,7 @@ fn resolve_link_server_name(
         .filter(|s| !s.is_empty())
         .or_else(|| configured_name.map(str::trim).filter(|s| !s.is_empty()))
         .or_else(|| motd.map(str::trim).filter(|s| !s.is_empty()))
-        .unwrap_or("Pumpkin Server")
+        .unwrap_or("WaterMelon Server")
         .to_string()
 }
 
@@ -863,7 +810,7 @@ mod test {
         );
         assert_eq!(
             resolve_link_server_name(None, Some(""), Some("")),
-            "Pumpkin Server"
+            "WaterMelon Server"
         );
     }
 

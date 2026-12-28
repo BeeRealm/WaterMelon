@@ -18,10 +18,7 @@ use tracing::{debug, info, warn};
 use crate::banner;
 
 pub const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const DEVELOPMENT_NOTICE: &str = "Pumpkin is currently under heavy development!";
-pub const ISSUES_URL: &str = "https://github.com/Pumpkin-MC/Pumpkin/issues";
-pub const DISCORD_URL: &str = "https://discord.gg/wT8XjrjKkf";
-pub const DONATE_URL: &str = "https://pumpkinmc.org/donate/";
+pub const DEVELOPMENT_NOTICE: &str = "WaterMelon is currently under heavy development!";
 
 #[allow(clippy::too_many_lines)]
 pub async fn run(options: DedicatedServerOptions) {
@@ -84,8 +81,8 @@ pub async fn run(options: DedicatedServerOptions) {
         "{}",
         TextComponent::text(format!(
             "Starting {} {} Java Minecraft (Protocol {}) | {} Bedrock (Protocol {})",
-            TextComponent::text("Pumpkin")
-                .color_named(NamedColor::Gold)
+            TextComponent::text("WaterMelon")
+                .color_named(NamedColor::Green)
                 .to_pretty_console(),
             TextComponent::text(CARGO_PKG_VERSION.to_string())
                 .color_named(NamedColor::Green)
@@ -116,7 +113,7 @@ pub async fn run(options: DedicatedServerOptions) {
     );
     if cfg!(debug_assertions) {
         warn!(
-            "Pumpkin is running an unoptimized debug build. Do not use this build for performance testing; run `cargo run --release` or use a release binary."
+            "WaterMelon is running an unoptimized debug build. Do not use this build for performance testing; run `cargo run --release` or use a release binary."
         );
     }
     if !banner_shown {
@@ -264,29 +261,5 @@ fn print_support_links_and_warning() {
         TextComponent::text(DEVELOPMENT_NOTICE)
             .color_named(NamedColor::DarkRed)
             .to_pretty_console(),
-    );
-    info!(
-        "Report issues on {}",
-        TextComponent::text(ISSUES_URL)
-            .color_named(NamedColor::DarkAqua)
-            .to_pretty_console()
-    );
-    info!(
-        "Join our {} for community support: {}",
-        TextComponent::text("Discord")
-            .color_named(NamedColor::DarkBlue)
-            .to_pretty_console(),
-        TextComponent::text(DISCORD_URL)
-            .color_named(NamedColor::Aqua)
-            .to_pretty_console()
-    );
-    info!(
-        "Consider {} to {}",
-        TextComponent::text("Donating")
-            .color_named(NamedColor::DarkPurple)
-            .to_pretty_console(),
-        TextComponent::text(DONATE_URL)
-            .color_named(NamedColor::Gold)
-            .to_pretty_console()
     );
 }
