@@ -1,0 +1,43 @@
+name: Sync Upstream
+
+on:
+  schedule:
+    # Run daily at 06:00 UTC
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout WaterMelon
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch and merge upstream (Pumpkin-MC/Pumpkin)
+        run: |
+          git remote add upstream https://github.com/Pumpkin-MC/Pumpkin.git
+          git fetch upstream master
+
+          if git merge-base --is-ancestor upstream/master HEAD; then
+            echo "Already up to date with upstream/master."
+            exit 0
+          fi
+
+          if ! git merge --no-edit upstream/master; then
+            echo "::error::Merge conflict while syncing from Pumpkin-MC/Pumpkin. Resolve manually."
+            git merge --abort
+            exit 1
+          fi
+
+          git push origin master
