@@ -24,8 +24,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Fat LTO OOMs 16 GB runners; thin LTO gives great perf with fast links.
-  CARGO_PROFILE_RELEASE_LTO: thin
+  # Fast builds while keeping Bedrock, WASM, and all upstream features intact.
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
 jobs:
   build_linux:
@@ -52,15 +53,18 @@ jobs:
         with:
           key: watermelon-linux-x64-v3
 
+      - name: Install mold linker
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mold
+
       - name: Build release binary
         env:
-          RUSTFLAGS: "-C target-cpu=x86-64-v3"
+          RUSTFLAGS: "-C target-cpu=x86-64-v3 -C link-arg=-fuse-ld=mold"
         run: |
           JOBS=$(nproc)
           if [ "$JOBS" -gt 12 ]; then JOBS=12; fi
           if [ "$JOBS" -lt 2 ]; then JOBS=2; fi
           echo "Building with -j $JOBS"
-          cargo build --release --locked -j "$JOBS"
+          cargo build --release --locked -p pumpkin -j "$JOBS"
 
       - name: Package binary + checksum
         run: |
@@ -84,4 +88,4 @@ jobs:
 
             - Commit: `${{ github.sha }}`
             - Fecha: `${{ github.event.head_commit.timestamp || 'manual' }}`
-            - `CARGO_PROFILE_RELEASE_LTO=thin`
+            - `CARGO_PROFILE_RELEASE_LTO=off`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, linker `mold`
