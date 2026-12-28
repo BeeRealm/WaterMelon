@@ -5026,7 +5026,9 @@ impl LivingEntity {
             }
             (amount - last_damage, false)
         } else {
-            self.hurt_cooldown.store(20, Relaxed);
+            let hit_delay = crate::entity::knockback::active().hit_delay_ticks;
+            self.hurt_cooldown
+                .store(10 + hit_delay.min(100) as i32, Relaxed);
             (amount, true)
         };
         self.last_damage_taken.store(amount);

@@ -187,20 +187,26 @@ pub fn knockback_after_resistance(strength: f64, resistance: f64) -> f64 {
 }
 
 pub fn handle_knockback(attacker: &Entity, victim: &dyn EntityBase, strength: f64, damage: f32) {
-    let resistance = victim.get_living_entity().map_or(0.0, |living| {
-        living.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE)
-    });
+    let kb = crate::entity::knockback::active();
+    let resistance = if kb.ignore_kb_resistance {
+        0.0
+    } else {
+        victim.get_living_entity().map_or(0.0, |living| {
+            living.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE)
+        })
+    };
+    let scaled_strength = strength * kb.horizontal;
     // Resistance is checked in `apply_knockback`, so full resistance still fires the events
     if strength > 0.0 {
         let yaw = attacker.yaw.load();
         let x = f64::from((yaw.to_radians()).sin());
         let z = f64::from(-(yaw.to_radians()).cos());
         let handled = victim.get_mob().is_some_and(|mob| {
-            mob.mob_knockback(strength * 0.5, x, z, Some(attacker), damage, false)
+            mob.mob_knockback(scaled_strength, x, z, Some(attacker), damage, false)
         });
         if !handled {
             victim.get_entity().apply_knockback(
-                knockback_after_resistance(strength * 0.5, resistance),
+                knockback_after_resistance(scaled_strength, resistance),
                 x,
                 z,
                 Some(attacker),
@@ -209,7 +215,9 @@ pub fn handle_knockback(attacker: &Entity, victim: &dyn EntityBase, strength: f6
     }
 
     let velocity = attacker.velocity.load();
-    attacker.velocity.store(velocity.multiply(0.6, 1.0, 0.6));
+    attacker
+        .velocity
+        .store(velocity.multiply(kb.attacker_slowdown, 1.0, kb.attacker_slowdown));
 }
 
 /// Vanilla `LivingEntity.causeExtraKnockback`: passes `strength` directly and damps the
@@ -223,25 +231,33 @@ pub fn cause_extra_knockback(
     if strength <= 0.0 || victim.get_living_entity().is_none() {
         return;
     }
-    let resistance = victim.get_living_entity().map_or(0.0, |living| {
-        living.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE)
-    });
+    let kb = crate::entity::knockback::active();
+    let resistance = if kb.ignore_kb_resistance {
+        0.0
+    } else {
+        victim.get_living_entity().map_or(0.0, |living| {
+            living.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE)
+        })
+    };
+    let scaled_strength = strength * (kb.extra_horizontal / 0.5);
     let yaw = attacker.yaw.load();
     let x = f64::from(yaw.to_radians().sin());
     let z = f64::from(-yaw.to_radians().cos());
     let handled = victim
         .get_mob()
-        .is_some_and(|mob| mob.mob_knockback(strength, x, z, Some(attacker), damage, false));
+        .is_some_and(|mob| mob.mob_knockback(scaled_strength, x, z, Some(attacker), damage, false));
     if !handled {
         victim.get_entity().apply_knockback(
-            knockback_after_resistance(strength, resistance),
+            knockback_after_resistance(scaled_strength, resistance),
             x,
             z,
             Some(attacker),
         );
     }
     let velocity = attacker.velocity.load();
-    attacker.velocity.store(velocity.multiply(0.6, 1.0, 0.6));
+    attacker
+        .velocity
+        .store(velocity.multiply(kb.attacker_slowdown, 1.0, kb.attacker_slowdown));
 }
 
 /// End of vanilla `Player.causeExtraKnockback`: the player moving the victim, itself or its

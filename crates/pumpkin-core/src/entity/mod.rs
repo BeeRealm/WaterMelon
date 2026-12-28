@@ -120,6 +120,7 @@ pub mod weak_slot;
 pub use lightning::LightningBoltEntity;
 
 pub(crate) mod combat;
+pub mod knockback;
 pub mod predicate;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3333,16 +3334,18 @@ impl Entity {
         }
 
         let var8 = Vector3::new(x, 0.0, z).normalize() * strength;
+        let kb = knockback::active();
 
         let velocity = self.velocity.load();
         let target = Vector3::new(
-            velocity.x / 2.0 - var8.x,
-            if self.on_ground.load(Relaxed) {
-                (velocity.y / 2.0 + strength).min(0.4)
+            velocity.x / kb.friction_horizontal - var8.x,
+            if self.on_ground.load(Relaxed) || kb.air_vertical {
+                (velocity.y / kb.friction_vertical + strength * (kb.vertical / kb.horizontal.max(1e-6)))
+                    .min(kb.vertical_limit)
             } else {
                 velocity.y
             },
-            velocity.z / 2.0 - var8.z,
+            velocity.z / kb.friction_horizontal - var8.z,
         );
         let Some(knockback) = self.fire_knockback_events(strength, target - velocity, attacker)
         else {

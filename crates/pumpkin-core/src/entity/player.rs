@@ -1945,8 +1945,10 @@ impl Player {
 
         let attack_speed = base_attack_speed + add_speed;
 
+        let kb = crate::entity::knockback::active();
         let is_bedrock = matches!(self.client.as_ref(), ClientPlatform::Bedrock(_));
         if !is_bedrock
+            && !kb.legacy_combat
             && let Some(min_charge) = item_stack
                 .get_data_component::<pumpkin_data::data_component_impl::MinimumAttackChargeImpl>(
             )
@@ -1961,7 +1963,7 @@ impl Player {
                 return;
             }
         }
-        let attack_cooldown_progress = if is_bedrock {
+        let attack_cooldown_progress = if is_bedrock || kb.legacy_combat {
             1.0
         } else {
             self.get_attack_cooldown_progress(f64::from(server.basic_config.tps), 0.5, attack_speed)
@@ -2148,16 +2150,18 @@ impl Player {
                     f64::from(pumpkin_util::math::cos(yaw)) * strength,
                 ));
                 let velocity = attacker_entity.velocity.load();
-                attacker_entity
-                    .velocity
-                    .store(velocity.multiply(0.6, 1.0, 0.6));
+                attacker_entity.velocity.store(velocity.multiply(
+                    kb.attacker_slowdown,
+                    1.0,
+                    kb.attacker_slowdown,
+                ));
             }
             if attacker_entity.is_sprinting() {
                 self.set_sprinting(false);
             }
         }
 
-        if matches!(attack_type, AttackType::Sweeping) {
+        if !kb.disable_sweep && matches!(attack_type, AttackType::Sweeping) {
             combat::sweep_attack(
                 self,
                 victim.as_ref(),

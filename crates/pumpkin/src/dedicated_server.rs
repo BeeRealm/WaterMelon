@@ -27,6 +27,7 @@ pub async fn run(options: DedicatedServerOptions) {
     let exec_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
 
     let config = PumpkinConfig::load(&exec_dir);
+    pumpkin_core::entity::knockback::init(&exec_dir);
 
     if options.init_settings {
         exit(0);

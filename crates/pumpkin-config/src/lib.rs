@@ -18,6 +18,8 @@ use tracing::{debug, warn};
 
 /// Fun and experimental configuration options.
 pub mod fun;
+/// Knockback profile and 1.8 legacy combat configuration options.
+pub mod knockback;
 /// Server logging configuration options.
 pub mod logging;
 /// Networking and protocol configuration options.
