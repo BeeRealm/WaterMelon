@@ -3340,8 +3340,9 @@ impl Entity {
         let target = Vector3::new(
             velocity.x / kb.friction_horizontal - var8.x,
             if self.on_ground.load(Relaxed) || kb.air_vertical {
-                (velocity.y / kb.friction_vertical + strength * (kb.vertical / kb.horizontal.max(1e-6)))
-                    .min(kb.vertical_limit)
+                (velocity.y / kb.friction_vertical
+                    + strength * (kb.vertical / kb.horizontal.max(1e-6)))
+                .min(kb.vertical_limit)
             } else {
                 velocity.y
             },

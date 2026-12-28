@@ -27,7 +27,11 @@ struct EditExecutor;
 struct SaveExecutor;
 struct ReloadExecutor;
 
-fn format_profile(name: &str, is_active: bool, p: &pumpkin_config::knockback::KnockbackProfile) -> TextComponent {
+fn format_profile(
+    name: &str,
+    is_active: bool,
+    p: &pumpkin_config::knockback::KnockbackProfile,
+) -> TextComponent {
     let badge = if is_active { " (active)" } else { "" };
     TextComponent::text(format!(
         "Knockback Profile '{name}'{badge}:\n\
@@ -246,14 +250,9 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             .requires(PERMISSION)
             .executes(InfoActiveExecutor)
             .then(literal("list").executes(ListExecutor))
-            .then(
-                literal("info")
-                    .executes(InfoActiveExecutor)
-                    .then(
-                        argument(ARG_PROFILE, StringArgumentType::SingleWord)
-                            .executes(InfoNamedExecutor),
-                    ),
-            )
+            .then(literal("info").executes(InfoActiveExecutor).then(
+                argument(ARG_PROFILE, StringArgumentType::SingleWord).executes(InfoNamedExecutor),
+            ))
             .then(
                 literal("set").then(
                     argument(ARG_PROFILE, StringArgumentType::SingleWord).executes(SetExecutor),
@@ -270,14 +269,11 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                 ),
             )
             .then(
-                literal("edit").then(
-                    argument(ARG_PROFILE, StringArgumentType::SingleWord).then(
-                        argument(ARG_PARAM, StringArgumentType::SingleWord).then(
-                            argument(ARG_VALUE, StringArgumentType::SingleWord)
-                                .executes(EditExecutor),
-                        ),
+                literal("edit").then(argument(ARG_PROFILE, StringArgumentType::SingleWord).then(
+                    argument(ARG_PARAM, StringArgumentType::SingleWord).then(
+                        argument(ARG_VALUE, StringArgumentType::SingleWord).executes(EditExecutor),
                     ),
-                ),
+                )),
             )
             .then(literal("save").executes(SaveExecutor))
             .then(literal("reload").executes(ReloadExecutor)),

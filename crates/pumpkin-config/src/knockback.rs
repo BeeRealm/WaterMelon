@@ -196,7 +196,9 @@ impl KnockbackConfig {
             if let Err(err) = cfg.save_to_dir(dir) {
                 warn!("Failed to write default {KNOCKBACK_CONFIG_FILE}: {err}");
             } else {
-                info!("Created default {KNOCKBACK_CONFIG_FILE} with presets: vanilla, bedwars, skywars, sumo, combo");
+                info!(
+                    "Created default {KNOCKBACK_CONFIG_FILE} with presets: vanilla, bedwars, skywars, sumo, combo"
+                );
             }
             return cfg;
         }
