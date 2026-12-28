@@ -71,7 +71,7 @@ impl KnockbackProfile {
         }
     }
 
-    /// Classic 1.8 BedWars preset (crisp horizontal trades, low vertical pop).
+    /// Classic 1.8 `BedWars` preset (crisp horizontal trades, low vertical pop).
     #[must_use]
     pub const fn bedwars() -> Self {
         Self {
@@ -91,7 +91,7 @@ impl KnockbackProfile {
         }
     }
 
-    /// Classic 1.8 SkyWars preset (slightly punchier knockback for void fights).
+    /// Classic 1.8 `SkyWars` preset (slightly punchier knockback for void fights).
     #[must_use]
     pub const fn skywars() -> Self {
         Self {

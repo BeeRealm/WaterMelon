@@ -288,7 +288,6 @@ fn fetch_sponsors_cached() -> TextComponent {
     TextComponent::text("Unable to load sponsors").color_named(NamedColor::Red)
 }
 
-#[expect(clippy::too_many_lines)]
 impl CommandExecutor for Executor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let locale = context.source.output.get_locale();
