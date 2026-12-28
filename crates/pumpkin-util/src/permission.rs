@@ -403,6 +403,11 @@ impl PermissionManager {
                     return value && *child_val;
                 }
             }
+
+            // Global wildcard permission (e.g., LuckPerms `*`)
+            if let Some(value) = attachment.get("*") {
+                return *value;
+            }
         }
 
         // Fall back to the default permission value
