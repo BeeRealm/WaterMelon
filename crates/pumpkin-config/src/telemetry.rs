@@ -25,7 +25,7 @@ pub struct TelemetryConfig {
 impl Default for TelemetryConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             endpoint: "https://telemetry.pumpkinmc.org/v1/heartbeat".to_string(),
             interval_secs: 300,
             public: false,
@@ -46,7 +46,7 @@ mod tests {
     #[test]
     fn telemetry_default() {
         let default_config = TelemetryConfig::default();
-        assert!(default_config.enabled);
+        assert!(!default_config.enabled);
         assert_eq!(
             default_config.endpoint,
             "https://telemetry.pumpkinmc.org/v1/heartbeat"
