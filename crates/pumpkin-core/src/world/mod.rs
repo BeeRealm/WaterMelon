@@ -30,6 +30,8 @@ use std::sync::{Arc, RwLock, Weak};
 use std::{collections::HashMap, sync::atomic::Ordering};
 use tracing::{debug, error, info, trace, warn};
 
+pub mod chunk_sync;
+pub use chunk_sync::ChunkSnapshot;
 pub mod chunks;
 pub use chunks::{chunker, generation_cache};
 pub mod entities;
