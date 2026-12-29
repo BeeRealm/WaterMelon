@@ -1210,7 +1210,9 @@ impl WorldHandle {
     pub fn send_multi_block_change(&self, changes: Vec<(BlockPos, u16)>) {
         let mut internal: Vec<(InternalBlockPos, BlockStateId)> = changes
             .into_iter()
-            .map(|(pos, state_id)| (pos.into(), BlockStateId::from(state_id)))
+            .filter_map(|(pos, state_id)| {
+                BlockStateId::new(state_id).map(|id| (pos.into(), id))
+            })
             .collect();
         self.0.send_multi_block_change(&mut internal);
     }
@@ -1225,7 +1227,9 @@ impl WorldHandle {
     ) {
         let mut internal: Vec<(InternalBlockPos, BlockStateId)> = changes
             .into_iter()
-            .map(|(pos, state_id)| (pos.into(), BlockStateId::from(state_id)))
+            .filter_map(|(pos, state_id)| {
+                BlockStateId::new(state_id).map(|id| (pos.into(), id))
+            })
             .collect();
         self.0
             .apply_and_send_multi_block_change(&mut internal, flags.into());
