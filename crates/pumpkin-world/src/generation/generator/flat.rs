@@ -29,6 +29,17 @@ impl FlatGenerator {
         }
     }
 
+    /// Creates an empty void generator (`minecraft:the_void`, zero block layers).
+    #[must_use]
+    pub fn void(seed: Seed, dimension: Dimension) -> Self {
+        Self::new(
+            seed,
+            dimension,
+            Vec::new(),
+            "minecraft:the_void".to_string(),
+        )
+    }
+
     pub fn step_to_biomes(&self, chunk: &mut ProtoChunk) {
         let clean_biome = self.biome.strip_prefix("minecraft:").unwrap_or(&self.biome);
         let biome_id = pumpkin_data::chunk::Biome::from_name(clean_biome)

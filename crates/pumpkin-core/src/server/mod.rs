@@ -663,6 +663,63 @@ impl Server {
             .unwrap_or_else(|| self.get_world_from_dimension(&Dimension::OVERWORLD))
     }
 
+    /// Creates a 100% in-memory ephemeral world with the provided generator.
+    ///
+    /// No directories, region files, `level.dat`, or dimension metadata are ever created
+    /// or written to disk. Ideal for minigame arenas cloned from RAM templates.
+    pub fn create_in_memory_world(
+        self: &Arc<Self>,
+        name: String,
+        dimension: Dimension,
+        seed: i64,
+        world_gen: Arc<WorldGenerator>,
+    ) -> Result<Arc<World>, String> {
+        let name = PathBuf::from(name);
+        let world = {
+            let _creating = self.lock_world_creation();
+            let path = world_storage_path(&self.basic_config.get_world_path(), &name)
+                .ok_or_else(|| format!("invalid world name '{}'", name.display()))?;
+            if let Some(existing) = self.find_world(&path, &dimension) {
+                return Ok(existing);
+            }
+            let dimension = self
+                .datapack_manager
+                .with_dimension_type_attributes(dimension);
+            if world_gen.dimension().minecraft_name != dimension.minecraft_name {
+                return Err("in-memory world generator dimension mismatch".into());
+            }
+            let mut info = LevelData::default(Seed(seed as u64));
+            if self.basic_config.hardcore {
+                info.enable_hardcore();
+            }
+            info.spawn_dimension = dimension.minecraft_name.to_string();
+            let folder = LevelFolder::in_memory(path, &dimension);
+            let level = Level::from_folder_with_world_generator(
+                &self.advanced_config.world,
+                folder,
+                world_gen,
+            );
+            self.publish_world(level, dimension, Arc::new(ArcSwap::from_pointee(info)))
+        };
+        self.fire_world_init(&world);
+        Ok(world)
+    }
+
+    /// Creates a 100% in-memory ephemeral void world (`minecraft:the_void`, zero block layers).
+    ///
+    /// No directories or files are ever written to disk. Ideal for SkyWars / BedWars arenas.
+    pub fn create_in_memory_void_world(
+        self: &Arc<Self>,
+        name: String,
+        dimension: Dimension,
+    ) -> Result<Arc<World>, String> {
+        let dimension = self
+            .datapack_manager
+            .with_dimension_type_attributes(dimension);
+        let world_gen = Arc::new(WorldGenerator::void(Seed(0), dimension.clone()));
+        self.create_in_memory_world(name, dimension, 0, world_gen)
+    }
+
     pub fn create_world(self: &Arc<Self>, name: String, dimension: Dimension) -> Arc<World> {
         self.create_world_with_seed(name, dimension, None)
     }
@@ -1020,6 +1077,9 @@ impl Server {
     }
 
     pub(crate) fn save_world_spawn(&self, world: &World) -> Result<(), WorldInfoError> {
+        if world.level.is_in_memory() {
+            return Ok(());
+        }
         if Arc::ptr_eq(&world.level_info, &self.level_info) {
             return self.save_world_info();
         }
@@ -1037,7 +1097,7 @@ impl Server {
         let mut saved = std::collections::HashSet::new();
         saved.insert(Arc::as_ptr(&self.level_info));
         for world in self.worlds.load().iter() {
-            if saved.insert(Arc::as_ptr(&world.level_info)) {
+            if !world.level.is_in_memory() && saved.insert(Arc::as_ptr(&world.level_info)) {
                 result = result.and(self.save_world_spawn(world));
             }
         }

@@ -698,6 +698,14 @@ pub enum WorldGenerator {
 }
 
 impl WorldGenerator {
+    /// Creates an empty void generator (`minecraft:the_void`, zero block layers).
+    ///
+    /// Useful for minigame arenas and ephemeral in-memory worlds.
+    #[must_use]
+    pub fn void(seed: Seed, dimension: Dimension) -> Self {
+        Self::Flat(Box::new(flat::FlatGenerator::void(seed, dimension)))
+    }
+
     #[must_use]
     pub fn dimension(&self) -> &Dimension {
         match self {

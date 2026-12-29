@@ -182,6 +182,8 @@ pub struct LevelFolder {
     pub region_folder: PathBuf,
     pub entities_folder: PathBuf,
     pub poi_folder: PathBuf,
+    /// When `true`, this level lives purely in RAM and never reads or writes files on disk.
+    pub in_memory: bool,
 }
 
 /// Defers unload of a generated vein's owner while its pending work is
@@ -263,7 +265,25 @@ impl LevelFolder {
             region_folder,
             entities_folder,
             poi_folder,
+            in_memory: false,
         })
+    }
+
+    /// Creates a virtual, in-memory-only folder descriptor without touching the filesystem.
+    #[must_use]
+    pub fn in_memory(root_folder: PathBuf, dimension: &Dimension) -> Self {
+        let dim_folder = Level::dimension_folder(&root_folder, dimension);
+        let region_folder = dim_folder.join("region");
+        let entities_folder = dim_folder.join("entities");
+        let poi_folder = dim_folder.join("poi");
+        Self {
+            root_folder,
+            dim_folder,
+            region_folder,
+            entities_folder,
+            poi_folder,
+            in_memory: true,
+        }
     }
 }
 
@@ -285,6 +305,12 @@ impl Drop for FetchTicket<'_> {
 }
 
 impl Level {
+    /// Returns `true` if this level runs purely in memory without touching disk storage.
+    #[must_use]
+    pub fn is_in_memory(&self) -> bool {
+        self.level_folder.in_memory
+    }
+
     pub fn from_root_folder(
         level_config: &LevelConfig,
         root_folder: PathBuf,
@@ -607,6 +633,11 @@ impl Level {
         self.tasks.wait().await;
         self.chunk_system_tasks.wait().await;
 
+        if self.is_in_memory() {
+            self.loaded_entity_chunks.clear();
+            return;
+        }
+
         // save all chunks currently in memory
         let chunks_to_write = self
             .loaded_entity_chunks
@@ -622,6 +653,9 @@ impl Level {
 
     /// Syncs block and entity region files and closes those with no pending I/O.
     pub async fn flush_all_regions(&self) {
+        if self.is_in_memory() {
+            return;
+        }
         let world_id = self.level_folder.root_folder.display();
         info!("Flushing chunk data to disk for {}...", world_id);
         self.chunk_saver.flush_all().await;
@@ -631,6 +665,9 @@ impl Level {
 
     /// Writes region files whose saved chunks have waited long enough.
     pub async fn flush_due_regions(&self) {
+        if self.is_in_memory() {
+            return;
+        }
         self.chunk_saver.flush_due().await;
         self.entity_saver.flush_due().await;
     }
@@ -1096,6 +1133,9 @@ impl Level {
         if self.is_chunk_loaded(&pos) {
             return true;
         }
+        if self.is_in_memory() {
+            return false;
+        }
         self.chunk_saver
             .is_chunk_generated(&self.level_folder, pos)
             .await
@@ -1104,7 +1144,7 @@ impl Level {
     /// Deletes an unloaded chunk (and its entity chunk) from disk storage.
     /// Returns `false` if the chunk is currently loaded or did not exist on disk.
     pub async fn delete_chunk(&self, pos: Vector2<i32>) -> bool {
-        if self.is_chunk_loaded(&pos) {
+        if self.is_chunk_loaded(&pos) || self.is_in_memory() {
             return false;
         }
         let chunk_deleted = self.chunk_saver.delete_chunk(&self.level_folder, pos).await;
@@ -1159,6 +1199,9 @@ impl Level {
         &self,
         pos: Vector2<i32>,
     ) -> Result<(SyncEntityChunk, bool), ChunkReadingError> {
+        if self.is_in_memory() {
+            return Err(ChunkReadingError::ChunkNotExist);
+        }
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         self.entity_saver
             .fetch_chunks(&self.level_folder, &[pos], tx)
@@ -1200,7 +1243,7 @@ impl Level {
                     .copied()
                     .collect();
 
-                if !to_fetch.is_empty() {
+                if !to_fetch.is_empty() && !level.is_in_memory() {
                     let (tx, mut rx) = tokio::sync::mpsc::channel::<
                         LoadedData<SyncEntityChunk, ChunkReadingError>,
                     >(to_fetch.len());
@@ -1362,6 +1405,9 @@ impl Level {
         &self,
         positions: &[Vector2<i32>],
     ) -> Result<(), crate::chunk::ChunkWritingError> {
+        if self.is_in_memory() {
+            return Ok(());
+        }
         let hook = self.chunk_save_hook();
         let mut terrain = Vec::new();
         let mut entities = Vec::new();
@@ -1405,7 +1451,7 @@ impl Level {
     }
 
     pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
-        if chunks_to_write.is_empty() {
+        if chunks_to_write.is_empty() || self.is_in_memory() {
             return;
         }
 
@@ -1422,7 +1468,7 @@ impl Level {
     }
 
     pub async fn write_entity_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncEntityChunk)>) {
-        if chunks_to_write.is_empty() {
+        if chunks_to_write.is_empty() || self.is_in_memory() {
             return;
         }
 

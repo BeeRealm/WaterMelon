@@ -31,7 +31,7 @@ use std::{collections::HashMap, sync::atomic::Ordering};
 use tracing::{debug, error, info, trace, warn};
 
 pub mod chunk_sync;
-pub use chunk_sync::ChunkSnapshot;
+pub use chunk_sync::{ChunkSnapshot, RestoreChunksOptions};
 pub mod chunks;
 pub use chunks::{chunker, generation_cache};
 pub mod entities;
@@ -555,7 +555,11 @@ impl World {
         let folder = &level.level_folder;
         let portal_poi = portal::PortalPoiStorage::new(folder.poi_folder.clone());
         let poi_chunk_receiver = level.chunk_listener.add_global_chunk_listener();
-        let custom_data = read_custom_data(&level);
+        let custom_data = if level.is_in_memory() {
+            NbtCompound::new()
+        } else {
+            read_custom_data(&level)
+        };
 
         let scoreboard = server.upgrade().map_or_else(Arc::default, |server| {
             let _ = level.rt_handle.set(server.runtime.clone());
@@ -564,9 +568,16 @@ impl World {
 
         let dimension_folder = &folder.dim_folder;
         let dragon_fight = dragon_fight::DragonFight::for_dimension(&level, &dimension);
-        let forced_chunks: FxHashSet<_> =
-            read_forced_chunks(dimension_folder).into_iter().collect();
-        let raids = raid::Raids::from_save_data(read_raids(dimension_folder));
+        let forced_chunks: FxHashSet<_> = if level.is_in_memory() {
+            FxHashSet::default()
+        } else {
+            read_forced_chunks(dimension_folder).into_iter().collect()
+        };
+        let raids = if level.is_in_memory() {
+            raid::Raids::default()
+        } else {
+            raid::Raids::from_save_data(read_raids(dimension_folder))
+        };
         let mut chunk_loading = level
             .chunk_loading
             .lock()
@@ -1159,12 +1170,19 @@ impl World {
     }
 
     pub(crate) async fn save_for_shutdown(&self) -> Result<(), String> {
+        if self.level.is_in_memory() {
+            return Ok(());
+        }
         self.save_forced_chunks().await;
         // A disabled fight has no state to flush. Preserve its unreadable file on unload.
         self.write_dimension_data(true).await
     }
 
     pub(crate) async fn close_storage(&self) {
+        if self.level.is_in_memory() {
+            self.level.shutdown().await;
+            return;
+        }
         let chunks: Vec<Vector2<i32>> = self
             .block_entities
             .iter()
@@ -6981,6 +6999,9 @@ impl World {
     }
 
     async fn save_forced_chunks(&self) {
+        if self.level.is_in_memory() {
+            return;
+        }
         let forced_chunks = self
             .forced_chunks
             .lock()
@@ -7117,6 +7138,9 @@ impl World {
     }
 
     async fn write_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
+        if self.level.is_in_memory() {
+            return Ok(());
+        }
         let _save_guard = self.dimension_data_save_lock.lock().await;
         let raids_data = {
             let _raids_tick = self
@@ -7148,6 +7172,9 @@ impl World {
     }
 
     pub async fn save(&self) -> Result<(), String> {
+        if self.level.is_in_memory() {
+            return Ok(());
+        }
         self.save_forced_chunks().await;
         let result = self.save_dimension_data(true).await;
 

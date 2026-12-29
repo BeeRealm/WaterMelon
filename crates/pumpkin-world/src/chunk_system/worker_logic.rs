@@ -161,6 +161,14 @@ pub async fn io_read_work(
         let level_clone = level.clone();
 
         let fetch_task = tokio::spawn(async move {
+            if level_clone.is_in_memory() {
+                for pos in batch {
+                    if t_send.send(LoadedData::Missing(pos)).await.is_err() {
+                        break;
+                    }
+                }
+                return;
+            }
             level_clone
                 .chunk_saver
                 .fetch_chunks(&level_clone.level_folder, &batch, t_send)
@@ -307,18 +315,23 @@ pub async fn io_write_work(
             vec
         })
         .await;
-        let upgrade_failed = match upgrade_result {
-            Ok(vec) => {
-                if let Err(e) = level
-                    .chunk_saver
-                    .save_chunks(&level.level_folder, vec)
-                    .await
-                {
-                    error!("Failed to save chunks: {:?}", e);
+        let upgrade_failed = if level.is_in_memory() {
+            let _ = upgrade_result;
+            false
+        } else {
+            match upgrade_result {
+                Ok(vec) => {
+                    if let Err(e) = level
+                        .chunk_saver
+                        .save_chunks(&level.level_folder, vec)
+                        .await
+                    {
+                        error!("Failed to save chunks: {:?}", e);
+                    }
+                    false
                 }
-                false
+                Err(_) => true,
             }
-            Err(_) => true,
         };
 
         release_chunk_writes(&lock, positions);

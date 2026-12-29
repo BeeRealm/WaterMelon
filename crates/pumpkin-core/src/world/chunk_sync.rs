@@ -10,22 +10,51 @@
 //!   batches block updates per chunk section using `CMultiBlockUpdate` (Java) and
 //!   `CUpdateBlock` (Bedrock) for watching players.
 
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use arc_swap::ArcSwapOption;
+use pumpkin_data::chunk::ChunkStatus;
 use pumpkin_data::BlockStateId;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_world::chunk::palette::{BiomePalette, BlockPalette};
 use pumpkin_world::chunk::{
-    ChunkHeightmaps, ChunkLight, RandomTickMaskBits, RandomTickSectionCache,
+    ChunkData, ChunkHeightmaps, ChunkLight, ChunkSections, RandomTickMaskBits,
+    RandomTickSectionCache,
 };
 use pumpkin_world::level::SyncChunk;
-use rustc_hash::FxHashMap;
+use pumpkin_world::tick::scheduler::ChunkTickScheduler;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::net::ClientPlatform;
 use crate::world::{BlockFlags, World};
+
+/// Options controlling how [`World::restore_chunks_with_options`] restores snapshots.
+#[derive(Clone, Copy, Debug)]
+pub struct RestoreChunksOptions {
+    /// Push updated chunk packets immediately to Java players watching them.
+    pub resend: bool,
+    /// Create and insert chunks into `loaded_chunks` when a snapshot position is not yet loaded.
+    pub load_missing: bool,
+    /// Remove live and ticking block entities in restored chunks so they reload cleanly from
+    /// each snapshot's `pending_block_entities` (prevents stale chest contents / signs).
+    pub clear_block_entities: bool,
+    /// Remove non-player entities currently inside the restored chunks (items, arrows, TNT, mobs).
+    pub clear_non_player_entities: bool,
+}
+
+impl Default for RestoreChunksOptions {
+    fn default() -> Self {
+        Self {
+            resend: true,
+            load_missing: true,
+            clear_block_entities: true,
+            clear_non_player_entities: true,
+        }
+    }
+}
 
 /// An in-memory snapshot of a single loaded chunk's state.
 ///
@@ -201,8 +230,27 @@ impl World {
     ///
     /// Does not perform disk I/O. When `resend` is `true`, calls [`Self::resend_chunks`]
     /// immediately so connected players see the restored chunks in real time.
-    /// Returns the number of chunks restored in memory.
+    /// Creates missing chunks in memory automatically and returns the number of chunks restored.
     pub async fn restore_chunks(&self, snapshots: &[ChunkSnapshot], resend: bool) -> usize {
+        self.restore_chunks_with_options(
+            snapshots,
+            RestoreChunksOptions {
+                resend,
+                load_missing: true,
+                clear_block_entities: false,
+                clear_non_player_entities: false,
+            },
+        )
+        .await
+    }
+
+    /// Restores previously captured [`ChunkSnapshot`]s directly into memory (hotswap) with
+    /// full control over missing-chunk creation, block-entity resets, entity cleanup, and resends.
+    pub async fn restore_chunks_with_options(
+        &self,
+        snapshots: &[ChunkSnapshot],
+        options: RestoreChunksOptions,
+    ) -> usize {
         if snapshots.is_empty() {
             return 0;
         }
@@ -210,63 +258,132 @@ impl World {
         let mut restored_positions = Vec::with_capacity(snapshots.len());
 
         for snapshot in snapshots {
-            let Some(chunk) = self
+            let chunk = if let Some(existing) = self
                 .level
                 .loaded_chunks
                 .get(&snapshot.pos)
                 .map(|c| c.value().clone())
-            else {
+            {
+                *existing
+                    .section
+                    .block_sections
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner) = snapshot.block_sections.clone();
+                *existing
+                    .section
+                    .biome_sections
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner) = snapshot.biome_sections.clone();
+                *existing
+                    .section
+                    .random_tick_sections
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner) =
+                    snapshot.random_tick_sections.clone();
+
+                for (word_index, word) in snapshot.randomly_ticking_mask.iter().enumerate() {
+                    for bit in 0..64 {
+                        let section_index = word_index * 64 + bit;
+                        let ticking = (word & (1u64 << bit)) != 0;
+                        existing
+                            .section
+                            .randomly_ticking_mask
+                            .set(section_index, ticking);
+                    }
+                }
+
+                *existing
+                    .heightmap
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = snapshot.heightmap.clone();
+                *existing
+                    .light_engine
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = snapshot.light.clone();
+                existing
+                    .light_populated
+                    .store(snapshot.light_populated, Ordering::Relaxed);
+                *existing
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) =
+                    snapshot.pending_block_entities.clone();
+                existing
+                    .block_entity_snapshot_revision
+                    .fetch_add(1, Ordering::Release);
+                existing.dirty.store(true, Ordering::Relaxed);
+                existing
+            } else if options.load_missing {
+                let mut section = ChunkSections::new(snapshot.block_sections.len(), self.min_y);
+                section.block_sections = RwLock::new(snapshot.block_sections.clone());
+                section.biome_sections = RwLock::new(snapshot.biome_sections.clone());
+                section.random_tick_sections =
+                    RwLock::new(snapshot.random_tick_sections.clone());
+                for (word_index, word) in snapshot.randomly_ticking_mask.iter().enumerate() {
+                    for bit in 0..64 {
+                        let section_index = word_index * 64 + bit;
+                        let ticking = (word & (1u64 << bit)) != 0;
+                        section.randomly_ticking_mask.set(section_index, ticking);
+                    }
+                }
+                let created: SyncChunk = Arc::new(ChunkData {
+                    section,
+                    heightmap: Mutex::new(snapshot.heightmap.clone()),
+                    x: snapshot.pos.x,
+                    z: snapshot.pos.y,
+                    block_ticks: ChunkTickScheduler::default(),
+                    fluid_ticks: ChunkTickScheduler::default(),
+                    block_entity_snapshot_revision: AtomicU64::new(1),
+                    pending_block_entities: Mutex::new(snapshot.pending_block_entities.clone()),
+                    light_engine: Mutex::new(snapshot.light.clone()),
+                    light_populated: AtomicBool::new(snapshot.light_populated),
+                    status: ChunkStatus::Full,
+                    blending_data: None,
+                    dirty: AtomicBool::new(true),
+                    inhabited_time: AtomicU64::new(0),
+                    custom_data: Mutex::new(NbtCompound::new()),
+                    sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
+                    preserved_tags: Mutex::new(NbtCompound::new()),
+                    structure_spawn_bounds: ArcSwapOption::empty(),
+                });
+                self.level
+                    .loaded_chunks
+                    .insert(snapshot.pos, created.clone());
+                created
+            } else {
                 continue;
             };
 
-            *chunk
-                .section
-                .block_sections
-                .write()
-                .unwrap_or_else(PoisonError::into_inner) = snapshot.block_sections.clone();
-            *chunk
-                .section
-                .biome_sections
-                .write()
-                .unwrap_or_else(PoisonError::into_inner) = snapshot.biome_sections.clone();
-            *chunk
-                .section
-                .random_tick_sections
-                .write()
-                .unwrap_or_else(PoisonError::into_inner) = snapshot.random_tick_sections.clone();
+            let _ = &chunk;
+            self.encoded_chunk_cache.remove(&snapshot.pos);
 
-            for (word_index, word) in snapshot.randomly_ticking_mask.iter().enumerate() {
-                for bit in 0..64 {
-                    let section_index = word_index * 64 + bit;
-                    let ticking = (word & (1u64 << bit)) != 0;
-                    chunk.section.randomly_ticking_mask.set(section_index, ticking);
-                }
+            if options.clear_block_entities {
+                self.block_entities.remove(&snapshot.pos);
+                self.ticking_block_entities.remove(&snapshot.pos);
             }
-
-            *chunk
-                .heightmap
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = snapshot.heightmap.clone();
-            *chunk
-                .light_engine
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = snapshot.light.clone();
-            chunk
-                .light_populated
-                .store(snapshot.light_populated, Ordering::Relaxed);
-            *chunk
-                .pending_block_entities
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = snapshot.pending_block_entities.clone();
-            chunk
-                .block_entity_snapshot_revision
-                .fetch_add(1, Ordering::Release);
-            chunk.dirty.store(true, Ordering::Relaxed);
 
             restored_positions.push(snapshot.pos);
         }
 
-        if resend && !restored_positions.is_empty() {
+        if options.clear_non_player_entities && !restored_positions.is_empty() {
+            let chunk_set: FxHashSet<Vector2<i32>> =
+                restored_positions.iter().copied().collect();
+            let to_remove: Vec<_> = self
+                .entities
+                .load()
+                .iter()
+                .filter(|entity| {
+                    entity.get_player().is_none()
+                        && chunk_set.contains(&entity.get_entity().chunk_pos.load())
+                })
+                .cloned()
+                .collect();
+            for entity in to_remove {
+                self.remove_entity(entity.as_ref());
+            }
+        }
+
+        if options.resend && !restored_positions.is_empty() {
             let _ = self.resend_chunks(&restored_positions).await;
         }
 
