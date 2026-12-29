@@ -290,5 +290,9 @@ event_kinds! {
     }
     extensions {
         PlayerTeleportEvent => teleport_details, set_teleport_details, TeleportDetails;
+        PacketReceivedEvent => packet_received_meta, set_packet_received_meta, PacketReceivedMeta;
+    }
+    extensions_by_ref {
+        PacketSentEvent => packet_sent_pre, set_packet_sent_pre, PacketSentPre;
     }
 }

@@ -2,9 +2,25 @@ use bytes::Bytes;
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_protocol::ConnectionState;
 use pumpkin_util::version::{BedrockMinecraftVersion, JavaMinecraftVersion};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use crate::entity::player::Player;
+
+static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+#[must_use]
+pub fn monotonic_nanos_since_epoch(t: Instant) -> u64 {
+    let epoch = *MONOTONIC_EPOCH.get_or_init(Instant::now);
+    t.saturating_duration_since(epoch)
+        .as_nanos()
+        .min(u128::from(u64::MAX)) as u64
+}
+
+#[must_use]
+pub fn monotonic_nanos_now() -> u64 {
+    monotonic_nanos_since_epoch(Instant::now())
+}
 
 #[cancellable]
 #[derive(Event, Clone)]
@@ -15,14 +31,28 @@ pub struct PacketReceivedEvent {
     pub packet_id: i32,
     #[event(writable)]
     pub payload: Bytes,
+    /// Monotonic timestamp (nanoseconds since server monotonic epoch) recorded
+    /// when this packet arrived from the network socket, before queueing.
+    #[event(extension = "packet-received-meta")]
+    pub received_at_nanos: u64,
 }
 
 impl PacketReceivedEvent {
     pub const fn new(player: Arc<Player>, packet_id: i32, payload: Bytes) -> Self {
+        Self::new_with_timestamp(player, packet_id, payload, 0)
+    }
+
+    pub const fn new_with_timestamp(
+        player: Arc<Player>,
+        packet_id: i32,
+        payload: Bytes,
+        received_at_nanos: u64,
+    ) -> Self {
         Self {
             player,
             packet_id,
             payload,
+            received_at_nanos,
             cancelled: false,
         }
     }
@@ -41,6 +71,9 @@ pub struct PacketSentEvent {
     /// Sent right after this packet, even when it is cancelled.
     #[event(writable)]
     pub extra_packets: Vec<(i32, Bytes)>,
+    /// Sent right before this packet (e.g. transaction ping sandwich), even when cancelled.
+    #[event(extension = "packet-sent-pre")]
+    pub pre_packets: Vec<(i32, Bytes)>,
 }
 
 impl PacketSentEvent {
@@ -56,6 +89,7 @@ impl PacketSentEvent {
             payload,
             packet,
             extra_packets: Vec::new(),
+            pre_packets: Vec::new(),
             cancelled: false,
         }
     }

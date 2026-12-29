@@ -166,7 +166,10 @@ mod tests {
                 }
             })
             .await?;
-            assert_eq!((packet.id, packet.payload.as_ref()), (id, payload));
+            assert_eq!(
+                (packet.packet.id, packet.packet.payload.as_ref()),
+                (id, payload)
+            );
         }
 
         player.client.java().ok_or("Expected Java client")?.close();

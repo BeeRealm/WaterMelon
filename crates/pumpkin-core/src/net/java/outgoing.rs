@@ -77,6 +77,9 @@ pub enum Completion {
 
 /// What a [`Transform`] decided for its packet.
 pub struct Transformed {
+    /// Packets to send right before `packet`, already in the client's format.
+    /// Sent even when `packet` itself is dropped.
+    pub pre: Vec<Bytes>,
     /// The packet to send; `None` drops it.
     pub packet: Option<Bytes>,
     /// Packets to send right after it, already in the client's format. Sent even
@@ -327,6 +330,7 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
     let transformed = transform(std::mem::take(&mut packet.data));
     tokio::pin!(transformed);
     let Transformed {
+        pre,
         packet: data,
         extras,
     } = tokio::select! {
@@ -342,22 +346,45 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
     if matches!(packet.group, PacketGroup::Bundle { .. }) {
         debug_assert!(packet.completion.is_none() && packet.chunk_batch.is_none());
         // Reserve the entire transformed group before emitting its opening delimiter.
-        let len = data.iter().chain(&extras).map(Bytes::len).sum::<usize>();
+        let len = pre
+            .iter()
+            .chain(data.iter())
+            .chain(&extras)
+            .map(Bytes::len)
+            .sum::<usize>();
         let growth = len.saturating_sub(packet.reserved);
         if growth > 0 && reserve(growth, ctx).is_none() {
             packet.discard(ctx);
             return Some(());
         }
         decrement_pending_bytes(&ctx.pending_bytes, packet.reserved.saturating_sub(len));
-        ready.extend(data.into_iter().chain(extras).map(|data| FramePacket {
-            reserved: data.len(),
-            data,
+        ready.extend(
+            pre.into_iter()
+                .chain(data)
+                .chain(extras)
+                .map(|data| FramePacket {
+                    reserved: data.len(),
+                    data,
+                    group: PacketGroup::Single,
+                    transform: None,
+                    completion: None,
+                    chunk_batch: None,
+                }),
+        );
+        return Some(());
+    }
+    for pre_pkt in pre {
+        let Some(reserved) = reserve(pre_pkt.len(), ctx) else {
+            break;
+        };
+        ready.push_back(FramePacket {
+            data: pre_pkt,
+            reserved,
             group: PacketGroup::Single,
             transform: None,
             completion: None,
             chunk_batch: None,
-        }));
-        return Some(());
+        });
     }
     if let Some(data) = data {
         // A bigger replacement counts its growth, under the same limit.
@@ -1036,6 +1063,7 @@ mod tests {
                 // A plugin call yields to the runtime before it answers.
                 tokio::task::yield_now().await;
                 Transformed {
+                    pre: Vec::new(),
                     packet: packet.map(Bytes::from_static),
                     extras: extras
                         .iter()
@@ -1113,6 +1141,7 @@ mod tests {
                     let _ = entered_tx.send(());
                     let _ = release_rx.await;
                     Transformed {
+                        pre: Vec::new(),
                         packet: Some(data),
                         extras: vec![Bytes::from_static(&[6])],
                     }
@@ -1302,6 +1331,7 @@ mod tests {
                         Box::pin(async move {
                             assert_eq!(data.as_ref(), &[end_id, expected_count]);
                             Transformed {
+                                pre: Vec::new(),
                                 packet: Some(data),
                                 extras: Vec::new(),
                             }
@@ -1525,6 +1555,7 @@ mod tests {
                         let _ = started_tx.send(());
                         let _ = release_rx.await;
                         Transformed {
+                            pre: Vec::new(),
                             packet: None,
                             extras: Vec::new(),
                         }
@@ -1583,6 +1614,7 @@ mod tests {
             Box::pin(async move {
                 seen_in.store(flag.load(Ordering::Acquire), Ordering::Release);
                 Transformed {
+                    pre: Vec::new(),
                     packet: Some(Bytes::from_static(&[1])),
                     extras: Vec::new(),
                 }
@@ -2015,5 +2047,126 @@ mod tests {
         drop(tx);
         close.cancel();
         writer.await.unwrap();
+    }
+
+    fn transform_with_pre(
+        pre: &'static [&'static [u8]],
+        packet: Option<&'static [u8]>,
+        extras: &'static [&'static [u8]],
+    ) -> Transform {
+        Box::new(move |_| {
+            Box::pin(async move {
+                tokio::task::yield_now().await;
+                Transformed {
+                    pre: pre.iter().map(|p| Bytes::from_static(p)).collect(),
+                    packet: packet.map(Bytes::from_static),
+                    extras: extras.iter().map(|e| Bytes::from_static(e)).collect(),
+                }
+            })
+        })
+    }
+
+    #[tokio::test]
+    async fn pre_packets_and_extras_preserve_strict_fifo_sandwich_under_backlog() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        // 10 queued single-byte packets (earlier backlog of 4 + sandwiched + mid + dropped + later 3).
+        let pending = Arc::new(AtomicUsize::new(10));
+
+        // Backlog before the sandwiched packet (> 8 frames total across queue).
+        for b in 1..=4u8 {
+            tx.send(packet(b)).unwrap();
+        }
+        // Sandwiched packet: emits pre=[0xA1], payload=[0xB1], extras=[0xC1].
+        tx.send(packet(0xB1).with_transform(Some(transform_with_pre(
+            &[&[0xA1]],
+            Some(&[0xB1]),
+            &[&[0xC1]],
+        ))))
+        .unwrap();
+        // Intermediate packet.
+        tx.send(packet(5)).unwrap();
+        // Dropped packet with both pre and extras: emits pre=[0xA2], drops 0xFF, emits extras=[0xC2].
+        tx.send(packet(0xFF).with_transform(Some(transform_with_pre(
+            &[&[0xA2]],
+            None,
+            &[&[0xC2]],
+        ))))
+        .unwrap();
+        // Trailing backlog.
+        for b in 6..=8u8 {
+            tx.send(packet(b)).unwrap();
+        }
+        drop(tx);
+
+        run_outgoing_packet_writer(
+            rx,
+            TCPNetworkEncoder::new(RecordingWriter {
+                writes: writes.clone(),
+                flushes: Arc::new(AtomicUsize::new(0)),
+            }),
+            CancellationToken::new(),
+            Arc::new(AtomicBool::new(false)),
+            pending.clone(),
+            0,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+
+        let expected: Vec<u8> = [
+            1, 2, 3, 4, 0xA1, 0xB1, 0xC1, 5, 0xA2, 0xC2, 6, 7, 8,
+        ]
+        .into_iter()
+        .flat_map(|b| [1, b])
+        .collect();
+        assert_eq!(*writes.lock().unwrap(), expected);
+        assert_eq!(pending.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn bundle_transform_emits_pre_before_payload_and_extras_after()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        // Initial reservation covers the 2-byte bundle payload before transform growth.
+        let pending = Arc::new(AtomicUsize::new(2));
+        let close = CancellationToken::new();
+
+        tx.send(OutgoingPacket::Data {
+            data: Bytes::from_static(&[0x10, 0x11]),
+            reserved: 2,
+            group: PacketGroup::Bundle { observed: true },
+            transform: Some(transform_with_pre(
+                &[&[0xA0, 0xA1]],
+                Some(&[0x10, 0x11, 0x12]),
+                &[&[0xC0]],
+            )),
+            completion: None,
+            chunk_batch: None,
+        })
+        .map_err(|_| "writer stopped")?;
+        drop(tx);
+
+        run_outgoing_packet_writer(
+            rx,
+            TCPNetworkEncoder::new(RecordingWriter {
+                writes: writes.clone(),
+                flushes: Arc::new(AtomicUsize::new(0)),
+            }),
+            close.clone(),
+            Arc::new(AtomicBool::new(false)),
+            pending.clone(),
+            0,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+
+        assert!(!close.is_cancelled());
+        assert_eq!(
+            *writes.lock().unwrap(),
+            vec![2, 0xA0, 0xA1, 3, 0x10, 0x11, 0x12, 1, 0xC0]
+        );
+        assert_eq!(pending.load(Ordering::SeqCst), 0);
+        Ok(())
     }
 }

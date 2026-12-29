@@ -43,6 +43,25 @@ interface server {
         foliage-color: option<u32>,
     }
 
+    /// Read-only snapshot of WaterMelon's active runtime knockback and combat profile.
+    @since(version = 0.2.1)
+    record knockback-profile-snapshot {
+        name: string,
+        horizontal: f64,
+        vertical: f64,
+        vertical-limit: f64,
+        extra-horizontal: f64,
+        extra-vertical: f64,
+        friction-horizontal: f64,
+        friction-vertical: f64,
+        attacker-slowdown: f64,
+        air-vertical: bool,
+        ignore-kb-resistance: bool,
+        legacy-combat: bool,
+        disable-sweep: bool,
+        hit-delay-ticks: u32,
+    }
+
     /// Represents an operator entry in the ops configuration.
     record op-entry {
         uuid: uuid,
@@ -280,6 +299,9 @@ interface server {
         /// Returns the numeric network biome ID (`u8`) for any vanilla or registered custom biome ID.
         @since(version = 0.2.1)
         get-biome-raw-id: func(id: string) -> option<u8>;
+        /// Returns the active runtime knockback and combat profile snapshot.
+        @since(version = 0.2.1)
+        get-knockback-profile: func() -> knockback-profile-snapshot;
         /// Broadcasts custom server links to all connected players (displayed in the client Esc pause menu in 1.21+).
         set-server-links: func(links: list<server-link>);
         /// Returns every permission node registered on the server, by Pumpkin and by plugins.

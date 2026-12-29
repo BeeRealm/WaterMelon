@@ -74,7 +74,7 @@ pub mod versions;
 use self::level_chunk::CLevelChunk;
 use self::nethernet::NetherNetSession;
 use crate::{
-    entity::player::Player,
+    entity::player::{InboundPacket, Player},
     net::{
         ClientPlatform, DisconnectReason, MAX_PENDING_BYTES, PacketHandlerResult,
         PacketRateLimiter,
@@ -84,7 +84,8 @@ use crate::{
     plugin::{
         api::events::world::chunk_send::ChunkSend,
         server::packet::{
-            BedrockConnectionPacketReceivedEvent, BedrockConnectionPacketSentEvent, PacketSentEvent,
+            BedrockConnectionPacketReceivedEvent, BedrockConnectionPacketSentEvent,
+            PacketSentEvent, monotonic_nanos_now,
         },
     },
     server::Server,
@@ -156,7 +157,29 @@ pub struct BedrockStreamingPack {
     pub data: Arc<Vec<u8>>,
 }
 
-type TranslatedPacket = (Option<Bytes>, Vec<Bytes>);
+struct TranslatedPacket {
+    pre: Vec<Bytes>,
+    packet: Option<Bytes>,
+    extras: Vec<Bytes>,
+}
+
+impl TranslatedPacket {
+    const fn passthrough(packet_data: Bytes) -> Self {
+        Self {
+            pre: Vec::new(),
+            packet: Some(packet_data),
+            extras: Vec::new(),
+        }
+    }
+
+    const fn empty() -> Self {
+        Self {
+            pre: Vec::new(),
+            packet: None,
+            extras: Vec::new(),
+        }
+    }
+}
 
 /// Frames a raw Bedrock packet as `VarUInt(packet_id) + payload` for the outgoing queue.
 #[must_use]
@@ -436,8 +459,13 @@ impl BedrockClient {
                 let mut wire_buf = Vec::new();
                 for packet in packet_batch {
                     let packet_len = packet.data.len();
-                    let (data, extras) = client.prepare_queued_packet(&packet).await;
-                    for data in data.into_iter().chain(extras) {
+                    let translated = client.prepare_queued_packet(&packet).await;
+                    for data in translated
+                        .pre
+                        .into_iter()
+                        .chain(translated.packet)
+                        .chain(translated.extras)
+                    {
                         let extra_bytes = data.len().saturating_sub(packet_len);
                         if extra_bytes != 0 && client.reserve_bytes(extra_bytes).is_none() {
                             break;
@@ -466,14 +494,14 @@ impl BedrockClient {
     async fn prepare_queued_packet(&self, packet: &OutgoingPacket) -> TranslatedPacket {
         let data = packet.data.clone();
         let Some(recipient) = &packet.scoreboard_recipient else {
-            return (Some(data), Vec::new());
+            return TranslatedPacket::passthrough(data);
         };
         let Some(recipient) = recipient.upgrade().filter(|client| !client.is_closed()) else {
-            return (None, Vec::new());
+            return TranslatedPacket::empty();
         };
         let Some((server, event, current_version)) = recipient.prepare_play_sent_event(&data, true)
         else {
-            return (Some(data), Vec::new());
+            return TranslatedPacket::passthrough(data);
         };
         let callback = self.writer_callback.lock().await;
         let event =
@@ -599,7 +627,7 @@ impl BedrockClient {
         if let Some(data) = self
             .serialize_packet(&packet)
             .ok()
-            .and_then(|data| self.translate_outgoing(data, false).0)
+            .and_then(|data| self.translate_outgoing(data, false).packet)
         {
             let packet_len = data.len();
             let _ = self.pending_bytes.fetch_add(packet_len, Ordering::AcqRel);
@@ -800,10 +828,18 @@ impl BedrockClient {
     ) {
         for (pos, translated) in translated_chunks {
             let queued = match translated {
-                Some((Some(packet), extras)) => Some(self.queue_translated_packet(packet, extras)),
+                Some(TranslatedPacket {
+                    pre,
+                    packet: Some(packet),
+                    extras,
+                }) => Some(self.queue_translated_packet(pre, packet, extras)),
                 // Cancelled by a PacketSentEvent handler: queue any replacement packets and mark
                 // sent so the chunk sender does not endlessly retry an intentionally replaced chunk.
-                Some((None, extras)) => Some(self.queue_extra_packets(extras)),
+                Some(TranslatedPacket {
+                    pre,
+                    packet: None,
+                    extras,
+                }) => Some(self.queue_extra_packets(pre.into_iter().chain(extras))),
                 None => None,
             };
             match queued {
@@ -862,18 +898,28 @@ impl BedrockClient {
         event: &PacketSentEvent,
         current_version: bool,
     ) -> TranslatedPacket {
+        let pre = event
+            .pre_packets
+            .iter()
+            .filter_map(|(id, payload)| frame_raw_packet(*id, payload))
+            .collect();
         let extras = event
             .extra_packets
             .iter()
             .filter_map(|(id, payload)| frame_raw_packet(*id, payload))
             .collect();
-        if event.cancelled {
-            return (None, extras);
+        let packet = if event.cancelled {
+            None
+        } else if current_version {
+            Some(packet_data)
+        } else {
+            frame_raw_packet(event.packet_id, &event.payload)
+        };
+        TranslatedPacket {
+            pre,
+            packet,
+            extras,
         }
-        if current_version {
-            return (Some(packet_data), extras);
-        }
-        (frame_raw_packet(event.packet_id, &event.payload), extras)
     }
 
     fn prepare_connection_sent_event(
@@ -907,10 +953,16 @@ impl BedrockClient {
             .iter()
             .filter_map(|(id, payload)| frame_raw_packet(*id, payload))
             .collect();
-        if event.cancelled {
-            return (None, extras);
+        let packet = if event.cancelled {
+            None
+        } else {
+            frame_raw_packet(event.packet_id, &event.payload)
+        };
+        TranslatedPacket {
+            pre: Vec::new(),
+            packet,
+            extras,
         }
-        (frame_raw_packet(event.packet_id, &event.payload), extras)
     }
 
     fn translate_outgoing(&self, packet_data: Bytes, observe: bool) -> TranslatedPacket {
@@ -924,7 +976,7 @@ impl BedrockClient {
             event = server.plugin_manager.fire_blocking(&server, event);
             return Self::finish_connection_sent_event(&event);
         }
-        (Some(packet_data), Vec::new())
+        TranslatedPacket::passthrough(packet_data)
     }
 
     async fn translate_outgoing_async(
@@ -942,7 +994,7 @@ impl BedrockClient {
             event = server.plugin_manager.fire(&server, event).await;
             return Self::finish_connection_sent_event(&event);
         }
-        (Some(packet_data), Vec::new())
+        TranslatedPacket::passthrough(packet_data)
     }
 
     fn reserve_bytes(&self, packet_len: usize) -> Option<usize> {
@@ -992,7 +1044,15 @@ impl BedrockClient {
         !self.is_closed()
     }
 
-    fn queue_translated_packet(&self, packet_data: Bytes, extras: Vec<Bytes>) -> bool {
+    fn queue_translated_packet(
+        &self,
+        pre: Vec<Bytes>,
+        packet_data: Bytes,
+        extras: Vec<Bytes>,
+    ) -> bool {
+        if !pre.is_empty() && !self.queue_extra_packets(pre) {
+            return false;
+        }
         let Some(packet_len) = self.reserve_bytes(packet_data.len()) else {
             return false;
         };
@@ -1019,10 +1079,12 @@ impl BedrockClient {
         if self.is_closed() {
             return false;
         }
-        let (packet_data, extras) = self.translate_outgoing_async(packet_data, true).await;
-        match packet_data {
-            Some(packet_data) => self.queue_translated_packet(packet_data, extras),
-            None => self.queue_extra_packets(extras),
+        let translated = self.translate_outgoing_async(packet_data, true).await;
+        match translated.packet {
+            Some(packet_data) => {
+                self.queue_translated_packet(translated.pre, packet_data, translated.extras)
+            }
+            None => self.queue_extra_packets(translated.pre.into_iter().chain(translated.extras)),
         }
     }
 
@@ -1056,12 +1118,12 @@ impl BedrockClient {
         if self.is_closed() {
             return;
         }
-        let (packet, mut extras) = self.translate_outgoing(data, true);
-        let (remove, _guard) = validate(self.is_current_protocol(), &mut extras);
-        if let Some(packet) = packet.filter(|_| remove) {
-            self.queue_translated_packet(packet, extras);
+        let mut translated = self.translate_outgoing(data, true);
+        let (remove, _guard) = validate(self.is_current_protocol(), &mut translated.extras);
+        if let Some(packet) = translated.packet.filter(|_| remove) {
+            self.queue_translated_packet(translated.pre, packet, translated.extras);
         } else {
-            self.queue_extra_packets(extras);
+            self.queue_extra_packets(translated.pre.into_iter().chain(translated.extras));
         }
     }
 
@@ -1119,20 +1181,21 @@ impl BedrockClient {
         if self.is_closed() {
             return false;
         }
-        let (mut packet_data, extras) = self.translate_outgoing(packet_data, observe);
-        let Some(_guard) = lock_if_current(packet_data.as_mut()) else {
+        let mut translated = self.translate_outgoing(packet_data, observe);
+        let Some(_guard) = lock_if_current(translated.packet.as_mut()) else {
             self.queue_extra_packets(super::stale_tracking_extras(
                 self.is_current_protocol(),
-                extras,
+                translated.extras,
                 filter_stale_extra,
             ));
             return false;
         };
-        if let Some(packet_data) = packet_data {
-            self.queue_translated_packet(packet_data, extras)
+        if let Some(packet_data) = translated.packet {
+            self.queue_translated_packet(translated.pre, packet_data, translated.extras)
         } else {
-            let accepted = accept_replacement(&extras);
-            self.queue_extra_packets(extras) && accepted
+            let accepted = accept_replacement(&translated.extras);
+            self.queue_extra_packets(translated.pre.into_iter().chain(translated.extras))
+                && accepted
         }
     }
 
@@ -1212,15 +1275,18 @@ impl BedrockClient {
         self.queue_outgoing(packet, packet_len);
     }
 
-    async fn send_and_wait_translated(&self, (packet_data, extras): (Option<Bytes>, Vec<Bytes>)) {
+    async fn send_and_wait_translated(&self, translated: TranslatedPacket) {
         if self.is_closed() {
             return;
         }
-        let mut packets = Vec::with_capacity(usize::from(packet_data.is_some()) + extras.len());
-        if let Some(packet_data) = packet_data {
+        let mut packets = Vec::with_capacity(
+            translated.pre.len() + usize::from(translated.packet.is_some()) + translated.extras.len(),
+        );
+        packets.extend(translated.pre);
+        if let Some(packet_data) = translated.packet {
             packets.push(packet_data);
         }
-        packets.extend(extras);
+        packets.extend(translated.extras);
         let Some(last_packet) = packets.pop() else {
             return;
         };
@@ -1756,7 +1822,10 @@ impl BedrockClient {
 
     pub async fn progress_player_packets(self: &Arc<Self>, player: &Arc<Player>) {
         while let Some(packet) = self.get_packet().await {
-            player.inbound_packets.push(packet);
+            let received_at_nanos = monotonic_nanos_now();
+            player
+                .inbound_packets
+                .push(InboundPacket::new(packet, received_at_nanos));
         }
     }
 

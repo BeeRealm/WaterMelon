@@ -95,6 +95,26 @@ pub struct CustomBiomeConfig {
     pub foliage_color: Option<u32>,
 }
 
+/// Read-only snapshot of WaterMelon's active runtime knockback and combat profile.
+#[api(since = "0.2.1")]
+#[derive(Clone)]
+pub struct KnockbackProfileSnapshot {
+    pub name: String,
+    pub horizontal: f64,
+    pub vertical: f64,
+    pub vertical_limit: f64,
+    pub extra_horizontal: f64,
+    pub extra_vertical: f64,
+    pub friction_horizontal: f64,
+    pub friction_vertical: f64,
+    pub attacker_slowdown: f64,
+    pub air_vertical: bool,
+    pub ignore_kb_resistance: bool,
+    pub legacy_combat: bool,
+    pub disable_sweep: bool,
+    pub hit_delay_ticks: u32,
+}
+
 /// Represents an operator entry in the ops configuration.
 #[api]
 pub struct OpEntry {
@@ -1095,6 +1115,30 @@ impl Server {
             .datapack_manager
             .get_dynamic_registry_raw_id("minecraft:worldgen/biome", id.trim())
             .and_then(|raw| u8::try_from(raw).ok())
+    }
+
+    /// Returns the active runtime knockback and combat profile snapshot.
+    #[api(since = "0.2.1")]
+    #[must_use]
+    pub fn get_knockback_profile(&self) -> KnockbackProfileSnapshot {
+        let name = pumpkin_core::entity::knockback::active_name();
+        let profile = pumpkin_core::entity::knockback::active();
+        KnockbackProfileSnapshot {
+            name,
+            horizontal: profile.horizontal,
+            vertical: profile.vertical,
+            vertical_limit: profile.vertical_limit,
+            extra_horizontal: profile.extra_horizontal,
+            extra_vertical: profile.extra_vertical,
+            friction_horizontal: profile.friction_horizontal,
+            friction_vertical: profile.friction_vertical,
+            attacker_slowdown: profile.attacker_slowdown,
+            air_vertical: profile.air_vertical,
+            ignore_kb_resistance: profile.ignore_kb_resistance,
+            legacy_combat: profile.legacy_combat,
+            disable_sweep: profile.disable_sweep,
+            hit_delay_ticks: profile.hit_delay_ticks,
+        }
     }
 
     /// Broadcasts custom server links to all connected players (displayed in the client Esc pause menu in 1.21+).
