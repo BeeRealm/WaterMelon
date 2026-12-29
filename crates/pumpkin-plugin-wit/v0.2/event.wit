@@ -772,6 +772,12 @@ interface event {
         cancelled: bool
     }
 
+    record packet-received-meta {
+        /// Monotonic timestamp (nanoseconds since server monotonic epoch) recorded
+        /// when this packet arrived from the network socket, before queueing.
+        received-at-nanos: u64
+    }
+
     record packet-sent-event {
         player: player,
         packet: clientbound-packet,
@@ -780,6 +786,11 @@ interface event {
         /// Sent right after this packet, even when it is cancelled.
         extra-packets: list<raw-packet>,
         cancelled: bool
+    }
+
+    record packet-sent-pre {
+        /// Sent right before this packet (e.g. transaction ping sandwich), even when cancelled.
+        pre-packets: list<raw-packet>
     }
 
     /// A Java packet from a client below `CURRENT_MC_VERSION` before play, in the client's format.
@@ -3509,9 +3520,15 @@ interface event {
 
         get-packet-received: func() -> result<packet-received-event>;
         set-packet-received: func(data: packet-received-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        packet-received-meta: func() -> result<packet-received-meta>;
+        set-packet-received-meta: func(data: packet-received-meta) -> result;
 
         get-packet-sent: func() -> result<packet-sent-event>;
         set-packet-sent: func(data: packet-sent-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        packet-sent-pre: func() -> result<packet-sent-pre>;
+        set-packet-sent-pre: func(data: packet-sent-pre) -> result;
 
         get-java-connection-packet-received: func() -> result<java-connection-packet-received-event>;
         set-java-connection-packet-received: func(data: java-connection-packet-received-event) -> result;

@@ -1800,6 +1800,25 @@ impl Player {
         self.0.swing_hand(hand, true);
     }
 
+    /// Stops using an item and clears player and living-entity item-use state and metadata flags.
+    #[api(since = "0.2.1")]
+    pub fn reset_using_item(&self) {
+        self.0.reset_using_item();
+    }
+
+    /// Returns the hand currently performing an active item-use action, if any.
+    #[api(since = "0.2.1")]
+    #[must_use]
+    pub fn get_active_use_hand(&self) -> Option<Hand> {
+        let active = *self
+            .0
+            .living_entity
+            .active_hand
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        active.or_else(|| self.0.using_hand.load())
+    }
+
     /// Sets the player's velocity / motion vector.
     pub fn set_velocity(&self, velocity: Position) {
         self.0.set_velocity(velocity.into());
@@ -2264,6 +2283,12 @@ impl Player {
         let stack = unpack_stack(stack).await;
         self.0.inventory().set_stack(slot as usize, stack.clone());
         self.0.sync_hand_slot(slot as usize, stack);
+    }
+
+    /// Synchronizes the player's inventory and any open container slot contents to the client.
+    #[api(since = "0.2.1")]
+    pub fn sync_inventory(&self) {
+        self.0.sync_inventory_to_client();
     }
 
     /// Applies `amount` durability damage to the item in the specified equipment slot, respecting Unbreaking,
@@ -3288,6 +3313,16 @@ impl JavaPlayer {
     pub fn send_raw_packet_data_unobserved(&self, data: Vec<u8>) -> HostResult<()> {
         let client = self.0.client.java().ok_or("Not a java player")?;
         client.try_enqueue_packet_data_unobserved(Bytes::from(data));
+        Ok(())
+    }
+
+    /// Enqueues a Java Play ping packet directly to the player.
+    #[api(since = "0.2.1")]
+    pub fn send_play_ping(&self, id: i32) -> HostResult<()> {
+        let client = self.0.client.java().ok_or("Not a java player")?;
+        if !client.try_send_play_ping(id) {
+            return Err("Failed to enqueue Java Play ping packet");
+        }
         Ok(())
     }
 

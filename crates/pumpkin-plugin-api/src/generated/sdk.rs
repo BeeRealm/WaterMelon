@@ -392,9 +392,10 @@ macro_rules! sdk_exports {
         sdk_exports!(types recipe);
     };
     (types server) => {
-        pub use $crate::host::server:: { CustomBiomeConfig, OpEntry, BannedPlayerEntry,
-        BannedIpEntry, WhitelistEntry, Difficulty, Dimension, SysInfo, ServerTickInfo,
-        SoundEntry, CommandSender, BanManager, OpManager, Server, WhitelistManager };
+        pub use $crate::host::server:: { CustomBiomeConfig, KnockbackProfileSnapshot,
+        OpEntry, BannedPlayerEntry, BannedIpEntry, WhitelistEntry, Difficulty, Dimension,
+        SysInfo, ServerTickInfo, SoundEntry, CommandSender, BanManager, OpManager,
+        Server, WhitelistManager };
     };
     (server) => {
         sdk_exports!(types server);
@@ -428,12 +429,13 @@ macro_rules! sdk_exports {
         ServerListPingEvent, ServerLoadEvent, SpawnChangeEvent, ServerBroadcastEvent,
         ServerTickStartEvent, ServerTickEndEvent, TabCompleteEvent, PluginEnableEvent,
         PluginDisableEvent, ServiceRegisterEvent, ServiceUnregisterEvent,
-        PacketReceivedEvent, PacketSentEvent, JavaConnectionPacketReceivedEvent,
-        JavaConnectionPacketSentEvent, BedrockConnectionPacketReceivedEvent,
-        BedrockConnectionPacketSentEvent, ChunkLoadEvent, ChunkSaveEvent, ChunkSendEvent,
-        EntityDamageEvent, EntityDeathEvent, PlayerDeathEvent, EntitySpawnEvent,
-        EntityCombustEvent, EntityRegainHealthEvent, EntityAirChangeEvent,
-        EntityBreedEvent, EntityDismountEvent, EntityDyeEvent, EntityEnterLoveModeEvent,
+        PacketReceivedEvent, PacketReceivedMeta, PacketSentEvent, PacketSentPre,
+        JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent,
+        BedrockConnectionPacketReceivedEvent, BedrockConnectionPacketSentEvent,
+        ChunkLoadEvent, ChunkSaveEvent, ChunkSendEvent, EntityDamageEvent,
+        EntityDeathEvent, PlayerDeathEvent, EntitySpawnEvent, EntityCombustEvent,
+        EntityRegainHealthEvent, EntityAirChangeEvent, EntityBreedEvent,
+        EntityDismountEvent, EntityDyeEvent, EntityEnterLoveModeEvent,
         EntityExplodeEvent, EntityMountEvent, EntityPickupItemEvent, EntityPortalEvent,
         EntityResurrectEvent, EntityShootBowEvent, EntityTameEvent, EntityTargetEvent,
         EntityTeleportEvent, EntityToggleGlideEvent, EntityTransformEvent,

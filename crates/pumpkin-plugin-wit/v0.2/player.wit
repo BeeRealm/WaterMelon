@@ -981,6 +981,9 @@ interface player {
         send-raw-packet: func(packet-id: s32, payload: list<u8>);
         /// Enqueues already-framed clientbound packet bytes directly without firing `PacketSentEvent`.
         send-raw-packet-data-unobserved: func(data: list<u8>);
+        /// Enqueues a Java Play ping packet directly to the player.
+        @since(version = 0.2.1)
+        send-play-ping: func(id: s32);
         /// Sends a custom payload packet (plugin message) to the player.
         send-custom-payload: async func(channel: string, data: list<u8>);
         /// Shows a dialog to the player.
@@ -1126,6 +1129,12 @@ interface player {
         open-sign-editor: func(pos: block-pos, is-front-text: bool);
         /// Broadcasts an arm-swing animation for this player's specified hand.
         swing-hand: async func(hand: hand);
+        /// Stops using an item and clears player and living-entity item-use state and metadata flags.
+        @since(version = 0.2.1)
+        reset-using-item: func();
+        /// Returns the hand currently performing an active item-use action, if any.
+        @since(version = 0.2.1)
+        get-active-use-hand: func() -> option<hand>;
         /// Sets the player's velocity / motion vector.
         set-velocity: func(velocity: position);
         /// Applies directional knockback impulse to the player.
@@ -1254,6 +1263,9 @@ interface player {
         set-item-in-hand: async func(hand: hand, stack: option<item-stack>);
         /// Sets the item in the specified inventory slot.
         set-inventory-item: async func(slot: u8, stack: option<item-stack>);
+        /// Synchronizes the player's inventory and any open container slot contents to the client.
+        @since(version = 0.2.1)
+        sync-inventory: func();
         /// Applies `amount` durability damage to the item in the specified equipment slot, respecting Unbreaking,
         /// firing item damage/break events, and syncing the player's inventory. Returns `true` if the item broke.
         damage-item-in-slot: async func(slot: equipment-slot, amount: s32) -> bool;

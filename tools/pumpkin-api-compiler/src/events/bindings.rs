@@ -23,6 +23,7 @@ pub(crate) fn generate(
     let mut by_value = String::new();
     let mut by_ref = String::new();
     let mut extensions = String::new();
+    let mut extensions_by_ref = String::new();
     for event in events {
         let id = interface
             .types
@@ -97,15 +98,20 @@ pub(crate) fn generate(
                 .get(&extension.name)
                 .ok_or_else(|| format!("missing extension record {}", extension.name))?;
             let info = types.get(*id);
-            if info.has_borrow_handle || info.has_list || info.has_own_handle {
+            if info.has_borrow_handle || info.has_own_handle {
                 return Err(format!(
-                    "{}: extension records hold plain values",
+                    "{}: extension records cannot hold resource handles",
                     extension.name
                 ));
             }
             let name = extension.name.to_snake_case();
+            let group = if info.has_list {
+                &mut extensions_by_ref
+            } else {
+                &mut extensions
+            };
             writeln!(
-                extensions,
+                group,
                 "        {record} => {name}, set_{name}, {};",
                 extension.name.to_upper_camel_case()
             )
@@ -116,6 +122,6 @@ pub(crate) fn generate(
         return Ok(format!("host_events! {{\n{host}}}\n{conversions}"));
     }
     Ok(format!(
-        "event_kinds! {{\n    by_value {{\n{by_value}    }}\n    by_ref {{\n{by_ref}    }}\n    extensions {{\n{extensions}    }}\n}}\n"
+        "event_kinds! {{\n    by_value {{\n{by_value}    }}\n    by_ref {{\n{by_ref}    }}\n    extensions {{\n{extensions}    }}\n    extensions_by_ref {{\n{extensions_by_ref}    }}\n}}\n"
     ))
 }

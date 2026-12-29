@@ -876,9 +876,26 @@ pub struct Player {
     pub spawn_extra_particles_on_fall: AtomicBool,
     pub post_effects: std::sync::Mutex<Vec<String>>,
     /// Inbound packets waiting to be processed during player tick.
-    pub inbound_packets: SegQueue<RawPacket>,
+    pub inbound_packets: SegQueue<InboundPacket>,
     shoulders: Mutex<shoulders::Shoulders>,
     pending_attack: AtomicCell<Option<Box<PendingAttack>>>,
+}
+
+/// Inbound packet paired with the monotonic wire-arrival timestamp (nanoseconds
+/// since the server monotonic epoch).
+pub struct InboundPacket {
+    pub packet: RawPacket,
+    pub received_at_nanos: u64,
+}
+
+impl InboundPacket {
+    #[must_use]
+    pub const fn new(packet: RawPacket, received_at_nanos: u64) -> Self {
+        Self {
+            packet,
+            received_at_nanos,
+        }
+    }
 }
 
 use base64::prelude::*;
@@ -3643,14 +3660,21 @@ impl Player {
 
         let mut count = 0;
 
-        while let Some(mut packet) = self.inbound_packets.pop() {
+        while let Some(inbound) = self.inbound_packets.pop() {
             if self.client.closed() {
                 break;
             }
+            let mut packet = inbound.packet;
+            let received_at_nanos = inbound.received_at_nanos;
 
             match self.client.as_ref() {
                 ClientPlatform::Java(client) => {
-                    if let Err(e) = client.handle_play_packet(&player_arc, &server_arc, &packet) {
+                    if let Err(e) = client.handle_play_packet_with_timestamp(
+                        &player_arc,
+                        &server_arc,
+                        &packet,
+                        received_at_nanos,
+                    ) {
                         if e.is_kick() {
                             if let Some(kick_reason) = e.client_kick_reason() {
                                 client.try_kick(&TextComponent::text(kick_reason));
@@ -3674,11 +3698,13 @@ impl Player {
                         .plugin_manager
                         .has_handlers::<crate::plugin::server::packet::PacketReceivedEvent>(
                     ) {
-                        let mut event = crate::plugin::server::packet::PacketReceivedEvent::new(
-                            player_arc.clone(),
-                            packet.id,
-                            packet.payload.clone(),
-                        );
+                        let mut event =
+                            crate::plugin::server::packet::PacketReceivedEvent::new_with_timestamp(
+                                player_arc.clone(),
+                                packet.id,
+                                packet.payload.clone(),
+                                received_at_nanos,
+                            );
                         event = server_arc.plugin_manager.fire_blocking(&server_arc, event);
                         if !event.cancelled {
                             packet = RawPacket {
@@ -9333,6 +9359,12 @@ impl Player {
     pub fn stop_using_item(&self) {
         self.using_item.store(false, Ordering::Relaxed);
         self.using_hand.store(None);
+    }
+
+    /// Stop using an item and clear living-entity active-hand state and metadata flags.
+    pub fn reset_using_item(&self) {
+        self.stop_using_item();
+        self.living_entity.clear_active_hand();
     }
 
     /// Get the number of ticks the item has been in use

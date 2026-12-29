@@ -5731,6 +5731,12 @@ interface event {
         cancelled: bool
     }
 
+    record packet-received-meta {
+        /// Monotonic timestamp (nanoseconds since server monotonic epoch) recorded
+        /// when this packet arrived from the network socket, before queueing.
+        received-at-nanos: u64
+    }
+
     record packet-sent-event {
         player: player,
         packet: clientbound-packet,
@@ -5739,6 +5745,11 @@ interface event {
         /// Sent right after this packet, even when it is cancelled.
         extra-packets: list<raw-packet>,
         cancelled: bool
+    }
+
+    record packet-sent-pre {
+        /// Sent right before this packet (e.g. transaction ping sandwich), even when cancelled.
+        pre-packets: list<raw-packet>
     }
 
     /// A Java packet from a client below `CURRENT_MC_VERSION` before play, in the client's format.
@@ -8468,9 +8479,15 @@ interface event {
 
         get-packet-received: func() -> result<packet-received-event>;
         set-packet-received: func(data: packet-received-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        packet-received-meta: func() -> result<packet-received-meta>;
+        set-packet-received-meta: func(data: packet-received-meta) -> result;
 
         get-packet-sent: func() -> result<packet-sent-event>;
         set-packet-sent: func(data: packet-sent-event) -> result;
+        /// Separate from the original record so older handlers can still read and update it.
+        packet-sent-pre: func() -> result<packet-sent-pre>;
+        set-packet-sent-pre: func(data: packet-sent-pre) -> result;
 
         get-java-connection-packet-received: func() -> result<java-connection-packet-received-event>;
         set-java-connection-packet-received: func(data: java-connection-packet-received-event) -> result;
@@ -14477,6 +14494,9 @@ interface player {
         send-raw-packet: func(packet-id: s32, payload: list<u8>);
         /// Enqueues already-framed clientbound packet bytes directly without firing `PacketSentEvent`.
         send-raw-packet-data-unobserved: func(data: list<u8>);
+        /// Enqueues a Java Play ping packet directly to the player.
+        @since(version = 0.2.1)
+        send-play-ping: func(id: s32);
         /// Sends a custom payload packet (plugin message) to the player.
         send-custom-payload: async func(channel: string, data: list<u8>);
         /// Shows a dialog to the player.
@@ -14622,6 +14642,12 @@ interface player {
         open-sign-editor: func(pos: block-pos, is-front-text: bool);
         /// Broadcasts an arm-swing animation for this player's specified hand.
         swing-hand: async func(hand: hand);
+        /// Stops using an item and clears player and living-entity item-use state and metadata flags.
+        @since(version = 0.2.1)
+        reset-using-item: func();
+        /// Returns the hand currently performing an active item-use action, if any.
+        @since(version = 0.2.1)
+        get-active-use-hand: func() -> option<hand>;
         /// Sets the player's velocity / motion vector.
         set-velocity: func(velocity: position);
         /// Applies directional knockback impulse to the player.
@@ -14750,6 +14776,9 @@ interface player {
         set-item-in-hand: async func(hand: hand, stack: option<item-stack>);
         /// Sets the item in the specified inventory slot.
         set-inventory-item: async func(slot: u8, stack: option<item-stack>);
+        /// Synchronizes the player's inventory and any open container slot contents to the client.
+        @since(version = 0.2.1)
+        sync-inventory: func();
         /// Applies `amount` durability damage to the item in the specified equipment slot, respecting Unbreaking,
         /// firing item damage/break events, and syncing the player's inventory. Returns `true` if the item broke.
         damage-item-in-slot: async func(slot: equipment-slot, amount: s32) -> bool;
@@ -15504,6 +15533,25 @@ interface server {
         foliage-color: option<u32>,
     }
 
+    /// Read-only snapshot of WaterMelon's active runtime knockback and combat profile.
+    @since(version = 0.2.1)
+    record knockback-profile-snapshot {
+        name: string,
+        horizontal: f64,
+        vertical: f64,
+        vertical-limit: f64,
+        extra-horizontal: f64,
+        extra-vertical: f64,
+        friction-horizontal: f64,
+        friction-vertical: f64,
+        attacker-slowdown: f64,
+        air-vertical: bool,
+        ignore-kb-resistance: bool,
+        legacy-combat: bool,
+        disable-sweep: bool,
+        hit-delay-ticks: u32,
+    }
+
     /// Represents an operator entry in the ops configuration.
     record op-entry {
         uuid: uuid,
@@ -15741,6 +15789,9 @@ interface server {
         /// Returns the numeric network biome ID (`u8`) for any vanilla or registered custom biome ID.
         @since(version = 0.2.1)
         get-biome-raw-id: func(id: string) -> option<u8>;
+        /// Returns the active runtime knockback and combat profile snapshot.
+        @since(version = 0.2.1)
+        get-knockback-profile: func() -> knockback-profile-snapshot;
         /// Broadcasts custom server links to all connected players (displayed in the client Esc pause menu in 1.21+).
         set-server-links: func(links: list<server-link>);
         /// Returns every permission node registered on the server, by Pumpkin and by plugins.

@@ -257,6 +257,7 @@ macro_rules! event_kinds {
         by_value { $($vrecord:ident => $vvariant:ident, $vget:ident, $vset:ident;)* }
         by_ref { $($rrecord:ident => $rvariant:ident, $rget:ident, $rset:ident;)* }
         extensions { $($erecord:ident => $eget:ident, $eset:ident, $etype:ident;)* }
+        extensions_by_ref { $($errecord:ident => $erget:ident, $erset:ident, $ertype:ident;)* }
     ) => {
         $(
             pub use crate::host::event::$vrecord;
@@ -306,6 +307,28 @@ macro_rules! event_kinds {
                 /// Returns [`EventAccessError`] for a read-only notification.
                 pub fn $eset(&self, data: crate::host::event::$etype) -> Result<(), EventAccessError> {
                     self.event.$eset(data).map_err(|()| EventAccessError)
+                }
+            }
+        )*
+
+        $(
+            pub use crate::host::event::$ertype;
+
+            impl EventRef<'_, $errecord> {
+                #[doc = concat!("Reads the [`", stringify!($ertype), "`] added to this event after it was published.")]
+                ///
+                /// # Errors
+                /// Returns [`EventAccessError`] if the host rejects the read.
+                pub fn $erget(&self) -> Result<crate::host::event::$ertype, EventAccessError> {
+                    self.event.$erget().map_err(|()| EventAccessError)
+                }
+
+                #[doc = concat!("Updates the [`", stringify!($ertype), "`] without replacing the rest of the event.")]
+                ///
+                /// # Errors
+                /// Returns [`EventAccessError`] for a read-only notification.
+                pub fn $erset(&self, data: &crate::host::event::$ertype) -> Result<(), EventAccessError> {
+                    self.event.$erset(data).map_err(|()| EventAccessError)
                 }
             }
         )*

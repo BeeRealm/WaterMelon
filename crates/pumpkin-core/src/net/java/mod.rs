@@ -1,4 +1,6 @@
-use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect};
+use pumpkin_protocol::java::client::play::{
+    CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect, CPlayPing,
+};
 use pumpkin_world::level::SyncChunk;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
@@ -88,14 +90,14 @@ pub enum Enqueued {
 use arc_swap::ArcSwap;
 use pending::PendingConnection;
 
-use crate::entity::player::Player;
+use crate::entity::player::{InboundPacket, Player};
 use crate::net::chunk_sender::{ChunkSendOutcome, DeliveryFailure};
 use crate::net::{
     ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig, decrement_pending_bytes,
 };
 use crate::plugin::api::events::world::chunk_send::ChunkSend;
 use crate::plugin::player::player_custom_payload::PlayerCustomPayloadEvent;
-use crate::plugin::server::packet::PacketSentEvent;
+use crate::plugin::server::packet::{PacketSentEvent, monotonic_nanos_since_epoch};
 use crate::{error::PumpkinError, server::Server};
 
 /// Packet id followed by its payload, as the outgoing writer expects it.
@@ -145,6 +147,11 @@ fn finish_outgoing_event(
     event: PacketSentEvent,
     current_version: bool,
 ) -> Transformed {
+    let pre = event
+        .pre_packets
+        .into_iter()
+        .filter_map(|(id, payload)| frame_packet(id, &payload))
+        .collect();
     let extras = event
         .extra_packets
         .into_iter()
@@ -157,7 +164,11 @@ fn finish_outgoing_event(
     } else {
         frame_packet(event.packet_id, &event.payload)
     };
-    Transformed { packet, extras }
+    Transformed {
+        pre,
+        packet,
+        extras,
+    }
 }
 
 #[repr(C)]
@@ -353,7 +364,7 @@ impl JavaClient {
         &self,
         network_reader: &mut TCPNetworkDecoder<BufReader<JavaReadHalf>>,
         server: &Server,
-    ) -> Result<Option<RawPacket>, TextComponent> {
+    ) -> Result<Option<InboundPacket>, TextComponent> {
         let packet = match network_reader.get_raw_packet().await {
             Ok(packet) => packet,
             Err(PacketDecodeError::ConnectionClosed) => return Ok(None),
@@ -363,7 +374,8 @@ impl JavaClient {
                 return Err(TextComponent::text(text));
             }
         };
-        self.last_packet_time.store(Instant::now());
+        let received_at = Instant::now();
+        self.last_packet_time.store(received_at);
 
         if !self.packet_limiter.check_packet() {
             warn!(
@@ -382,7 +394,10 @@ impl JavaClient {
                     .clone(),
             ));
         }
-        Ok(Some(packet))
+        Ok(Some(InboundPacket::new(
+            packet,
+            monotonic_nanos_since_epoch(received_at),
+        )))
     }
 
     pub async fn progress_player_packets(&self, player: &Arc<Player>, server: &Arc<Server>) {
@@ -457,7 +472,7 @@ impl JavaClient {
                         None => break None,
                     };
                     if joining {
-                        buffered_bytes += size_of::<RawPacket>() + packet.payload.len();
+                        buffered_bytes += size_of::<InboundPacket>() + packet.packet.payload.len();
                         if buffered_bytes > pumpkin_protocol::MAX_PACKET_DATA_SIZE {
                             warn!("Client {} exceeded the join packet buffer", self.id);
                             break None;
@@ -701,6 +716,7 @@ impl JavaClient {
             Box::pin(async move {
                 let Some(event) = packet_sent_event(outgoing.player, &data) else {
                     return Transformed {
+                        pre: Vec::new(),
                         packet: Some(data),
                         extras: Vec::new(),
                     };
@@ -751,6 +767,7 @@ impl JavaClient {
             Box::pin(async move {
                 let mut bundle = power.is_some() && version >= JavaMinecraftVersion::V_1_19_4;
                 let mut bundle_end = 0;
+                let mut pre_bundle = Vec::new();
                 let mut packets = Vec::new();
                 let mut extras = Vec::new();
                 for (data, transform) in
@@ -762,15 +779,25 @@ impl JavaClient {
                     let result = match transform {
                         Some(transform) => transform(data).await,
                         None => Transformed {
+                            pre: Vec::new(),
                             packet: Some(data),
                             extras: Vec::new(),
                         },
                     };
                     // Motion extras must follow motion, before power. Power extras
                     // can stay outside the closing delimiter.
-                    bundle &= result.packet.is_some()
-                        && (!packets.is_empty()
-                            || can_bundle_motion_extras(version, &result.extras));
+                    if packets.is_empty() {
+                        // Motion pre-packets stay outside the opening delimiter in FIFO order.
+                        pre_bundle.extend(result.pre.iter().cloned());
+                        extras.extend(result.pre);
+                        bundle &= result.packet.is_some()
+                            && can_bundle_motion_extras(version, &result.extras);
+                    } else {
+                        // Preserve strict FIFO ordering if the second packet carries pre-packets.
+                        bundle &= result.packet.is_some() && result.pre.is_empty();
+                        packets.extend(result.pre.iter().cloned());
+                        extras.extend(result.pre);
+                    }
                     packets.extend(result.packet);
                     bundle_end = packets.len();
                     packets.extend(result.extras.iter().cloned());
@@ -778,6 +805,7 @@ impl JavaClient {
                 }
                 if !current() {
                     return Transformed {
+                        pre: Vec::new(),
                         packet: None,
                         extras: super::stale_tracking_extras(
                             version == CURRENT_MC_VERSION,
@@ -791,8 +819,10 @@ impl JavaClient {
                     packets.insert(0, delimiter.clone());
                     packets.insert(bundle_end + 1, delimiter);
                 }
-                let mut packets = packets.into_iter();
+                pre_bundle.extend(packets);
+                let mut packets = pre_bundle.into_iter();
                 Transformed {
+                    pre: Vec::new(),
                     packet: packets.next(),
                     extras: packets.collect(),
                 }
@@ -936,6 +966,14 @@ impl JavaClient {
             OutgoingPacket::normal(packet_data).with_transform(transform),
             packet_len,
         )
+    }
+
+    /// Queues a Play Ping (`CPlayPing`) marker in strict FIFO order without re-firing `PacketSentEvent`.
+    pub fn try_send_play_ping(&self, id: i32) -> bool {
+        let Ok(data) = self.serialize_packet(&CPlayPing::new(id)) else {
+            return false;
+        };
+        self.try_enqueue_packet_data_unobserved(data)
     }
 
     /// Queues an already-formatted raw Java packet (`packet_id` + client-version `payload`)
@@ -1202,12 +1240,22 @@ impl JavaClient {
         self.close_token.is_cancelled()
     }
 
-    #[expect(clippy::too_many_lines)]
     pub fn handle_play_packet(
         &self,
         player: &Arc<Player>,
         server: &Arc<Server>,
         packet: &RawPacket,
+    ) -> Result<(), Box<dyn PumpkinError>> {
+        self.handle_play_packet_with_timestamp(player, server, packet, 0)
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub fn handle_play_packet_with_timestamp(
+        &self,
+        player: &Arc<Player>,
+        server: &Arc<Server>,
+        packet: &RawPacket,
+        received_at_nanos: u64,
     ) -> Result<(), Box<dyn PumpkinError>> {
         // The multiversion plugin has converted older clients' packets to 26.3 by now.
         let version = CURRENT_MC_VERSION;
@@ -1215,13 +1263,14 @@ impl JavaClient {
         let event_payload;
         let (packet_id, mut payload) = if server
             .plugin_manager
-            .has_handlers::<crate::plugin::server::packet::PacketReceivedEvent>(
-        ) {
+            .has_handlers::<crate::plugin::server::packet::PacketReceivedEvent>()
+        {
             let mut event = crate::plugin::server::packet::PacketReceivedEvent::new(
                 player.clone(),
                 packet.id,
                 packet.payload.clone(),
             );
+            event.received_at_nanos = received_at_nanos;
             event = server.plugin_manager.fire_blocking(server, event);
             if event.cancelled {
                 return Ok(());
@@ -1943,6 +1992,464 @@ mod tests {
         assert_eq!(chunk_sends.0.load(Ordering::Relaxed), 0);
 
         blocker.resume.notify_one();
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn inbound_packet_preserves_wire_arrival_timestamp_across_queue_backlog()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::server::packet::{PacketReceivedEvent, monotonic_nanos_now};
+        use pumpkin_protocol::RawPacket;
+
+        struct RecordTimestamps(std::sync::Mutex<Vec<(i32, u64)>>);
+
+        impl EventRwHandler<PacketReceivedEvent> for RecordTimestamps {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut PacketReceivedEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push((event.packet_id, event.received_at_nanos));
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "TsBacklog")?;
+
+        let recorder = Arc::new(RecordTimestamps(std::sync::Mutex::new(Vec::new())));
+        server
+            .plugin_manager
+            .register_blocking(recorder.clone(), EventPriority::Normal, None);
+
+        let mut expected_ts = Vec::with_capacity(4);
+        for i in 0..4i32 {
+            let t = monotonic_nanos_now();
+            expected_ts.push((i, t));
+            player.inbound_packets.push(InboundPacket::new(
+                RawPacket {
+                    id: SPlayPong::to_id(CURRENT_MC_VERSION),
+                    payload: Bytes::copy_from_slice(&i.to_be_bytes()),
+                },
+                t,
+            ));
+            // Guarantee strictly non-decreasing distinct monotonic ticks across queued items.
+            std::thread::sleep(Duration::from_micros(50));
+        }
+
+        let mut drained = Vec::new();
+        while let Some(inbound) = player.inbound_packets.pop() {
+            let event = PacketReceivedEvent::new_with_timestamp(
+                player.clone(),
+                inbound.packet.id,
+                inbound.packet.payload,
+                inbound.received_at_nanos,
+            );
+            let out = server.plugin_manager.fire_blocking(&server, event);
+            drained.push(out.received_at_nanos);
+        }
+
+        assert_eq!(drained.len(), 4);
+        for w in drained.windows(2) {
+            assert!(
+                w[0] < w[1],
+                "monotonic wire arrival timestamps must strictly increase: {drained:?}"
+            );
+        }
+        let recorded: Vec<u64> = recorder
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|&(_, ts)| ts)
+            .collect();
+        let expected: Vec<u64> = expected_ts.iter().map(|&(_, ts)| ts).collect();
+        assert_eq!(recorded, expected);
+        assert_eq!(drained, expected);
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn packet_received_veto_blocks_server_handling_and_preserves_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::server::packet::{PacketReceivedEvent, monotonic_nanos_now};
+        use pumpkin_protocol::RawPacket;
+
+        struct VetoSlotThree {
+            seen: std::sync::Mutex<Vec<(i16, u64, bool)>>,
+        }
+
+        impl EventRwHandler<PacketReceivedEvent> for VetoSlotThree {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut PacketReceivedEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.packet_id == SSetHeldItem::to_id(CURRENT_MC_VERSION)
+                        && event.payload.len() == 2
+                    {
+                        let slot = i16::from_be_bytes([event.payload[0], event.payload[1]]);
+                        let cancel = slot == 3;
+                        event.cancelled = cancel;
+                        self.seen
+                            .lock()
+                            .unwrap()
+                            .push((slot, event.received_at_nanos, cancel));
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "VetoHeld")?;
+        let client = player.client.java().ok_or("Expected Java client")?;
+
+        let handler = Arc::new(VetoSlotThree {
+            seen: std::sync::Mutex::new(Vec::new()),
+        });
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+
+        assert_eq!(player.inventory.get_selected_slot(), 0);
+        let packet_id = SSetHeldItem::to_id(CURRENT_MC_VERSION);
+
+        let ts_vetoed = monotonic_nanos_now();
+        let vetoed = RawPacket {
+            id: packet_id,
+            payload: Bytes::copy_from_slice(&3i16.to_be_bytes()),
+        };
+        client
+            .handle_play_packet_with_timestamp(&player, &server, &vetoed, ts_vetoed)
+            .map_err(|e| format!("{e}"))?;
+        assert_eq!(
+            player.inventory.get_selected_slot(),
+            0,
+            "vetoed SSetHeldItem must not mutate player selected slot"
+        );
+
+        let ts_allowed = monotonic_nanos_now().max(ts_vetoed + 1);
+        let allowed = RawPacket {
+            id: packet_id,
+            payload: Bytes::copy_from_slice(&5i16.to_be_bytes()),
+        };
+        client
+            .handle_play_packet_with_timestamp(&player, &server, &allowed, ts_allowed)
+            .map_err(|e| format!("{e}"))?;
+        assert_eq!(
+            player.inventory.get_selected_slot(),
+            5,
+            "allowed SSetHeldItem must execute server handling"
+        );
+
+        let seen = handler.seen.lock().unwrap().clone();
+        assert_eq!(seen, vec![(3, ts_vetoed, true), (5, ts_allowed, false)]);
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn packet_sent_sandwich_ping_marker_order_and_pong_ack_under_backlog()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::server::packet::{PacketReceivedEvent, monotonic_nanos_now};
+        use pumpkin_data::packet::clientbound::play::PING as CLIENTBOUND_PING;
+        use pumpkin_protocol::RawPacket;
+
+        const BACKLOG_IDS: [i64; 3] = [10, 11, 12];
+        const TARGET_ID: i64 = 999;
+        const PRE_PING_ID: i32 = -101;
+        const POST_PING_ID: i32 = -102;
+        const DIRECT_PING_ID: i32 = -103;
+
+        struct SandwichHandler {
+            saw_direct_ping: AtomicBool,
+            seen_target: AtomicBool,
+        }
+
+        impl EventRwHandler<PacketSentEvent> for SandwichHandler {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut PacketSentEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.packet_id == CLIENTBOUND_PING.0 && event.payload.len() == 4 {
+                        let id = i32::from_be_bytes(event.payload[..4].try_into().unwrap());
+                        if id == DIRECT_PING_ID {
+                            self.saw_direct_ping.store(true, Ordering::SeqCst);
+                        }
+                    } else if event.packet_id == KEEP_ALIVE.0
+                        && event.payload.as_ref() == TARGET_ID.to_be_bytes()
+                    {
+                        self.seen_target.store(true, Ordering::SeqCst);
+                        event.pre_packets.push((
+                            CLIENTBOUND_PING.0,
+                            Bytes::copy_from_slice(&PRE_PING_ID.to_be_bytes()),
+                        ));
+                        event.extra_packets.push((
+                            CLIENTBOUND_PING.0,
+                            Bytes::copy_from_slice(&POST_PING_ID.to_be_bytes()),
+                        ));
+                    }
+                })
+            }
+        }
+
+        struct PongAckRecorder(std::sync::Mutex<Vec<i32>>);
+
+        impl EventRwHandler<PacketReceivedEvent> for PongAckRecorder {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut PacketReceivedEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.packet_id == SPlayPong::to_id(CURRENT_MC_VERSION)
+                        && event.payload.len() == 4
+                    {
+                        let id = i32::from_be_bytes(event.payload[..4].try_into().unwrap());
+                        self.0.lock().unwrap().push(id);
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, mut peer) = java_sound_recipient(&server, &world, "SandwichPing")?;
+        let client = player.client.java().ok_or("Expected Java client")?;
+
+        let sandwich = Arc::new(SandwichHandler {
+            saw_direct_ping: AtomicBool::new(false),
+            seen_target: AtomicBool::new(false),
+        });
+        let pong_acks = Arc::new(PongAckRecorder(std::sync::Mutex::new(Vec::new())));
+        server
+            .plugin_manager
+            .register_blocking(sandwich.clone(), EventPriority::Normal, None);
+        server
+            .plugin_manager
+            .register_blocking(pong_acks.clone(), EventPriority::Normal, None);
+
+        for id in BACKLOG_IDS {
+            assert!(client.try_send_packet(&CKeepAlive::new(id)));
+        }
+        assert!(client.try_send_packet(&CKeepAlive::new(TARGET_ID)));
+        assert!(client.try_send_play_ping(DIRECT_PING_ID));
+
+        let mut decoder = TCPNetworkDecoder::new(&mut peer);
+        let deadline = Duration::from_secs(3);
+        let mut wire_order = Vec::with_capacity(6);
+        for _ in 0..6 {
+            let pkt = timeout(deadline, decoder.get_raw_packet()).await??;
+            if pkt.id == KEEP_ALIVE.0 {
+                let id = i64::from_be_bytes(pkt.payload[..8].try_into().unwrap());
+                wire_order.push(("keep_alive", id));
+            } else if pkt.id == CLIENTBOUND_PING.0 {
+                let id = i32::from_be_bytes(pkt.payload[..4].try_into().unwrap());
+                wire_order.push(("ping", i64::from(id)));
+            } else {
+                panic!("unexpected packet id {}", pkt.id);
+            }
+        }
+
+        assert_eq!(
+            wire_order,
+            vec![
+                ("keep_alive", BACKLOG_IDS[0]),
+                ("keep_alive", BACKLOG_IDS[1]),
+                ("keep_alive", BACKLOG_IDS[2]),
+                ("ping", i64::from(PRE_PING_ID)),
+                ("keep_alive", TARGET_ID),
+                ("ping", i64::from(POST_PING_ID)),
+                // direct ping is read as the 7th frame below
+            ][..6]
+        );
+        let direct_pkt = timeout(deadline, decoder.get_raw_packet()).await??;
+        assert_eq!(direct_pkt.id, CLIENTBOUND_PING.0);
+        assert_eq!(
+            i32::from_be_bytes(direct_pkt.payload[..4].try_into().unwrap()),
+            DIRECT_PING_ID
+        );
+
+        assert!(sandwich.seen_target.load(Ordering::SeqCst));
+        assert!(
+            !sandwich.saw_direct_ping.load(Ordering::SeqCst),
+            "try_send_play_ping must bypass PacketSentEvent"
+        );
+
+        // Client echoes the pings back in FIFO order as SPlayPong ACKs.
+        let pong_id = SPlayPong::to_id(CURRENT_MC_VERSION);
+        for ack_id in [PRE_PING_ID, POST_PING_ID, DIRECT_PING_ID] {
+            let raw = RawPacket {
+                id: pong_id,
+                payload: Bytes::copy_from_slice(&ack_id.to_be_bytes()),
+            };
+            client
+                .handle_play_packet_with_timestamp(&player, &server, &raw, monotonic_nanos_now())
+                .map_err(|e| format!("{e}"))?;
+        }
+        assert_eq!(
+            *pong_acks.0.lock().unwrap(),
+            vec![PRE_PING_ID, POST_PING_ID, DIRECT_PING_ID]
+        );
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn packet_dispatch_benchmark_no_handler_vs_active_handler()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::net::java::outgoing::{
+            OutgoingPacket, Transformed, run_outgoing_packet_writer,
+        };
+        use crate::plugin::server::packet::{PacketReceivedEvent, monotonic_nanos_now};
+        use pumpkin_protocol::java::packet_encoder::TCPNetworkEncoder;
+        use std::hint::black_box;
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+        use std::time::Instant;
+        use tokio::io::AsyncWrite;
+
+        const ITERS: usize = 5_000;
+
+        fn stats(samples: &mut [u64]) -> (u64, u64, f64) {
+            samples.sort_unstable();
+            let p50 = samples[samples.len() / 2];
+            let p99 = samples[(samples.len() * 99) / 100];
+            let mean = samples.iter().map(|&v| v as f64).sum::<f64>() / samples.len() as f64;
+            (p50, p99, mean)
+        }
+
+        struct SinkWriter;
+        impl AsyncWrite for SinkWriter {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<std::io::Result<usize>> {
+                Poll::Ready(Ok(buf.len()))
+            }
+            fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        struct NoopRecvHandler;
+        impl EventRwHandler<PacketReceivedEvent> for NoopRecvHandler {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut PacketReceivedEvent,
+            ) -> BoxFuture<'a, ()> {
+                black_box(event.received_at_nanos);
+                Box::pin(async {})
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "BenchPlayer")?;
+
+        // 1. Zero-handler fast-path skip (`has_handlers == false`).
+        let mut s1 = Vec::with_capacity(ITERS);
+        for _ in 0..ITERS {
+            let t0 = Instant::now();
+            let has = server.plugin_manager.has_handlers::<PacketReceivedEvent>();
+            black_box(has);
+            s1.push(t0.elapsed().as_nanos() as u64);
+        }
+        let (p50_1, p99_1, mean_1) = stats(&mut s1);
+
+        // 2. Active `PacketReceivedEvent` handler via `fire_blocking`.
+        server.plugin_manager.register_blocking(
+            Arc::new(NoopRecvHandler),
+            EventPriority::Normal,
+            None,
+        );
+        let pong_id = SPlayPong::to_id(CURRENT_MC_VERSION);
+        let payload = Bytes::from_static(&[0, 0, 0, 1]);
+        let mut s2 = Vec::with_capacity(ITERS);
+        for _ in 0..ITERS {
+            let ts = monotonic_nanos_now();
+            let t0 = Instant::now();
+            let event = PacketReceivedEvent::new_with_timestamp(
+                player.clone(),
+                pong_id,
+                payload.clone(),
+                ts,
+            );
+            let out = server.plugin_manager.fire_blocking(&server, event);
+            black_box(out.cancelled);
+            s2.push(t0.elapsed().as_nanos() as u64);
+        }
+        let (p50_2, p99_2, mean_2) = stats(&mut s2);
+
+        // 3. Outgoing queue + transform emitting `pre` + `payload` + `extras`.
+        let pre_bytes = Bytes::from_static(&[0x36, 0x00, 0x00, 0x00, 0x01]);
+        let body_bytes = Bytes::from_static(&[0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02]);
+        let post_bytes = Bytes::from_static(&[0x36, 0x00, 0x00, 0x00, 0x03]);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let pending = Arc::new(AtomicUsize::new(ITERS * body_bytes.len()));
+        let t_batch_start = Instant::now();
+        for _ in 0..ITERS {
+            let p = pre_bytes.clone();
+            let e = post_bytes.clone();
+            let pkt = OutgoingPacket::normal(body_bytes.clone()).with_transform(Some(Box::new(
+                move |data| {
+                    Box::pin(async move {
+                        Transformed {
+                            pre: vec![p],
+                            packet: Some(data),
+                            extras: vec![e],
+                        }
+                    })
+                },
+            )));
+            tx.send(pkt).unwrap();
+        }
+        drop(tx);
+        run_outgoing_packet_writer(
+            rx,
+            TCPNetworkEncoder::new(SinkWriter),
+            CancellationToken::new(),
+            Arc::new(AtomicBool::new(false)),
+            pending.clone(),
+            0,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+        let total_ns_3 = t_batch_start.elapsed().as_nanos() as u64;
+        let mean_3 = total_ns_3 as f64 / ITERS as f64;
+        assert_eq!(pending.load(Ordering::SeqCst), 0);
+
+        eprintln!(
+            "H1 bench ({ITERS} iters): zero_handler p50={p50_1}ns p99={p99_1}ns mean={mean_1:.1}ns | active_fire_blocking p50={p50_2}ns p99={p99_2}ns mean={mean_2:.1}ns | outgoing_sandwich mean={mean_3:.1}ns total={:.2}ms",
+            total_ns_3 as f64 / 1_000_000.0
+        );
+
         server.shutdown().await;
         Ok(())
     }
