@@ -60,9 +60,12 @@ impl BedrockClient {
             let sample = (send_time.elapsed().as_millis() as u32).max(1);
             let previous = player.ping.load(Ordering::Relaxed);
             // 0 stays "unsampled". Integer EMA of a 1 ms first sample would round to 0.
-            player
-                .ping
-                .store(((previous * 3 + sample) / 4).max(1), Ordering::Relaxed);
+            let new_ping = ((previous * 3 + sample) / 4).max(1);
+            player.ping.store(new_ping, Ordering::Relaxed);
+            let latency = new_ping.min(i32::MAX as u32) as i32;
+            if player.tab_list_latency.load(Ordering::Relaxed) != latency {
+                player.set_tab_list_latency(latency);
+            }
             return;
         }
         if !packet.from_server {
