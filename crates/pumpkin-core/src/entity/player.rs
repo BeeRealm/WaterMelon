@@ -27,6 +27,7 @@ use crossbeam::atomic::AtomicCell;
 use crossbeam::channel::Receiver;
 use crossbeam::queue::SegQueue;
 type PendingKills = SegQueue<advancement::trigger::AdvancementTrigger>;
+use pumpkin_config::knockback::KnockbackProfile;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_inventory::Inventory;
 use pumpkin_inventory::player::ender_chest_inventory::EnderChestInventory;
@@ -695,6 +696,15 @@ struct ScoreboardPlayerValues {
     level: i32,
 }
 
+struct PendingAttack {
+    target_id: i32,
+    target_teleport: i32,
+    attacker_teleport: i32,
+    tick: i32,
+    slot: u8,
+    weapon: ItemStack,
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -868,6 +878,7 @@ pub struct Player {
     /// Inbound packets waiting to be processed during player tick.
     pub inbound_packets: SegQueue<RawPacket>,
     shoulders: Mutex<shoulders::Shoulders>,
+    pending_attack: AtomicCell<Option<Box<PendingAttack>>>,
 }
 
 use base64::prelude::*;
@@ -1151,6 +1162,7 @@ impl Player {
             last_action_time: AtomicCell::new(std::time::Instant::now()),
             ping: AtomicU32::new(0),
             last_attacked_ticks: AtomicU32::new(0),
+            pending_attack: AtomicCell::new(None),
             client_loaded: AtomicBool::new(initially_loaded),
             bedrock_spawned: AtomicBool::new(false),
             client_loaded_timeout: AtomicU32::new(if initially_loaded { 0 } else { 60 }),
@@ -1866,8 +1878,58 @@ impl Player {
         true
     }
 
-    #[expect(clippy::too_many_lines)]
     pub fn attack(&self, victim: &Arc<dyn EntityBase>) {
+        self.attack_with_profile(victim, &super::knockback::active(), false);
+    }
+
+    fn execute_pending_attack(&self, hit: &PendingAttack, kb: &KnockbackProfile) {
+        let world = self.world();
+        let Some(server) = world.server.upgrade() else {
+            return;
+        };
+        let config = &server.advanced_config.pvp;
+        if !kb.legacy_combat
+            || !config.enabled
+            || server.tick_count.load(Ordering::Relaxed) != hit.tick
+            || self.client.closed()
+            || !self.has_client_loaded()
+            || !self.living_entity.is_alive()
+            || self.living_entity.is_auto_spin_attack()
+            || self.gamemode.load() == GameMode::Spectator
+            || self.teleport_id_count.load(Ordering::Relaxed) != hit.attacker_teleport
+            || self.inventory.get_selected_slot() != hit.slot
+            || !self
+                .inventory
+                .held_item()
+                .are_items_and_components_equal(&hit.weapon)
+        {
+            return;
+        }
+        let Some(target) = world.get_player_by_id(hit.target_id) else {
+            return;
+        };
+        if target.client.closed()
+            || !target.living_entity.is_alive()
+            || target.teleport_id_count.load(Ordering::Relaxed) != hit.target_teleport
+            || target.living_entity.hurt_cooldown.load(Ordering::Relaxed)
+                != super::living::HURT_DURATION
+            || target.gamemode.load() == GameMode::Spectator
+            || (config.protect_creative && target.gamemode.load() == GameMode::Creative)
+            || !Arc::ptr_eq(&world, &target.world())
+            || !self.can_interact_with_entity(target.as_ref(), 1.0)
+        {
+            return;
+        }
+        self.attack_with_profile(&(target as Arc<dyn EntityBase>), kb, true);
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn attack_with_profile(
+        &self,
+        victim: &Arc<dyn EntityBase>,
+        kb: &KnockbackProfile,
+        buffered: bool,
+    ) {
         let world = self.world();
         let Some(server) = world.server.upgrade() else {
             return;
@@ -1892,7 +1954,7 @@ impl Player {
             Some((stack, slot)) => (stack, slot),
             None => (inventory.held_item(), None),
         };
-        if !item_stack.is_empty() && !is_spin_attack {
+        if !buffered && !item_stack.is_empty() && !is_spin_attack {
             self.increment_stat(
                 statistics::StatisticCategory::Used,
                 item_stack.item.id as i32,
@@ -1945,7 +2007,6 @@ impl Player {
 
         let attack_speed = base_attack_speed + add_speed;
 
-        let kb = crate::entity::knockback::active();
         let is_bedrock = matches!(self.client.as_ref(), ClientPlatform::Bedrock(_));
         if !is_bedrock
             && !kb.legacy_combat
@@ -2030,6 +2091,27 @@ impl Player {
                 .get_data_component::<pumpkin_data::data_component_impl::DamageTypeImpl>()
                 .map_or(DamageType::PLAYER_ATTACK, |dt| dt.damage_type)
         };
+        // Only buffer a normal PvP hit that would bounce off the final immune tick.
+        // Stronger hits still deal their damage difference immediately.
+        if kb.legacy_combat
+            && !buffered
+            && !is_spin_attack
+            && damage_type == DamageType::PLAYER_ATTACK
+            && let Some(target) = victim.get_player()
+            && target.living_entity.hurt_cooldown.load(Ordering::Relaxed)
+                == super::living::HURT_DURATION + 1
+            && damage as f32 <= target.living_entity.last_damage_taken.load()
+        {
+            self.pending_attack.store(Some(Box::new(PendingAttack {
+                target_id: target.entity_id(),
+                target_teleport: target.teleport_id_count.load(Ordering::Relaxed),
+                attacker_teleport: self.teleport_id_count.load(Ordering::Relaxed),
+                tick: server.tick_count.load(Ordering::Relaxed).wrapping_add(1),
+                slot: inventory.get_selected_slot(),
+                weapon: item_stack,
+            })));
+            return;
+        }
         if !victim.damage_with_context(
             victim.as_ref(),
             damage as f32,
@@ -3529,6 +3611,11 @@ impl Player {
         // next tick.
         if let ClientPlatform::Java(client) = self.client.as_ref() {
             self.send_block_change_ack(client);
+        }
+
+        // All players have ticked their hurt cooldowns before the next packet phase.
+        if let Some(hit) = self.pending_attack.take() {
+            self.execute_pending_attack(&hit, &super::knockback::active());
         }
 
         if self.inbound_packets.is_empty()
@@ -11317,6 +11404,55 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn legacy_hit_waits_for_last_cooldown_tick() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{EntityBase, ai::test_support};
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (attacker, _a) = test_support::java_sound_recipient(&server, &world, "Attacker")?;
+        let (target, _b) = test_support::java_sound_recipient(&server, &world, "Target")?;
+        attacker.set_client_loaded(true);
+        target.set_client_loaded(true);
+        attacker.get_entity().set_pos(Vector3::new(4.5, 64.0, 4.5));
+        target.get_entity().set_pos(Vector3::new(4.5, 64.0, 6.5));
+        let victim: Arc<dyn EntityBase> = target.clone();
+        let kb = pumpkin_config::knockback::KnockbackProfile::skywars();
+        let hit = || attacker.attack_with_profile(&victim, &kb, false);
+        let tick = || {
+            target.living_entity.tick(target.as_ref(), &server);
+            server.update_tick_times(1);
+            if let Some(hit) = attacker.pending_attack.take() {
+                attacker.execute_pending_attack(&hit, &kb);
+            }
+        };
+        let health = || target.living_entity.health.load();
+        hit();
+        assert_eq!(health(), 19.0);
+        for _ in 0..8 {
+            tick();
+        }
+        hit();
+        tick();
+        assert_eq!(health(), 19.0);
+        hit();
+        hit();
+        assert_eq!(health(), 19.0);
+        tick();
+        assert_eq!(health(), 18.0);
+        for _ in 0..9 {
+            tick();
+        }
+        hit();
+        target.get_entity().set_pos(Vector3::new(4.5, 64.0, 14.5));
+        tick();
+        assert_eq!(health(), 18.0);
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn screen_handler_spills_cursor_after_unlocking() -> Result<(), Box<dyn std::error::Error>>

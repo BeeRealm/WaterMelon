@@ -5019,7 +5019,7 @@ impl LivingEntity {
         // Vanilla `hurtServer` damage cooldown, on the damage before armor: within it only
         // the part above the last hit lands
         let last_damage = self.last_damage_taken.load();
-        let (incoming, took_full_damage) = if self.hurt_cooldown.load(Relaxed) > 10
+        let (incoming, took_full_damage) = if self.hurt_cooldown.load(Relaxed) > HURT_DURATION
             && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_COOLDOWN)
         {
             if amount <= last_damage {
@@ -5029,7 +5029,7 @@ impl LivingEntity {
         } else {
             let hit_delay = crate::entity::knockback::active().hit_delay_ticks;
             self.hurt_cooldown
-                .store(10 + hit_delay.min(100) as i32, Relaxed);
+                .store(HURT_DURATION + hit_delay.min(100) as i32, Relaxed);
             (amount, true)
         };
         self.last_damage_taken.store(amount);
@@ -5628,7 +5628,7 @@ impl EntityBase for LivingEntity {
 
 const LAST_HURT_BY_PLAYER_MEMORY_TIME: i32 = 100;
 /// Ticks of the hurt animation; the damage cooldown runs twice as long.
-const HURT_DURATION: i32 = 10;
+pub(super) const HURT_DURATION: i32 = 10;
 
 pub const SPEED_MODIFIER_SPRINTING_ID: &str = "minecraft:sprinting";
 pub const SPEED_MODIFIER_SPRINTING_AMOUNT: f64 = 0.300_000_011_920_928_96;
