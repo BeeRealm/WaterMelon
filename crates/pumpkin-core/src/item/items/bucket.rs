@@ -273,7 +273,12 @@ fn apply_sulfur_cube_content(bucket_stack: &ItemStack, mob: &dyn EntityBase) {
 fn give_player_bucket_item(player: &Player, hand: Hand, item: &'static Item) {
     let mut held_stack = player.inventory.get_stack_in_hand(hand);
     fill_bucket_stack(&mut held_stack, player, item);
-    player.inventory.set_stack_in_hand(hand, held_stack);
+    player.inventory.set_stack_in_hand(hand, held_stack.clone());
+    let slot_index = match hand {
+        Hand::Right => player.inventory.get_selected_slot() as usize,
+        Hand::Left => PlayerInventory::OFF_HAND_SLOT,
+    };
+    player.sync_hand_slot(slot_index, held_stack);
 }
 
 fn resync_bucket_hand(player: &Player, hand: Hand) {
@@ -868,7 +873,14 @@ impl ItemBehaviour for FilledBucketItem {
                 ItemStack::new(1, &Item::BUCKET),
                 false,
             );
-            player.inventory.set_stack_in_hand(hand, updated_stack);
+            player
+                .inventory
+                .set_stack_in_hand(hand, updated_stack.clone());
+            let slot_index = match hand {
+                Hand::Right => player.inventory.get_selected_slot() as usize,
+                Hand::Left => PlayerInventory::OFF_HAND_SLOT,
+            };
+            player.sync_hand_slot(slot_index, updated_stack);
         }
     }
 
