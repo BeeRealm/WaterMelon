@@ -73,8 +73,13 @@ impl JavaClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn defer_bucket(&self) -> bool {
+        self.version.load() < JavaMinecraftVersion::V_1_21
+            || crate::entity::knockback::active().legacy_combat
+    }
+
     pub(crate) fn has_pending_bucket(&self) -> bool {
-        self.version.load() < JavaMinecraftVersion::V_1_21 && self.pending_bucket().is_some()
+        self.defer_bucket() && self.pending_bucket().is_some()
     }
 
     pub(in crate::net::java) fn receive_item_use(
@@ -84,8 +89,9 @@ impl JavaClient {
         server: &Arc<Server>,
     ) {
         self.flush_pending_bucket(player, server);
-        // Pre-1.21 UseItem has no rotation. Wait at most one tick for movement.
-        if self.version.load() < JavaMinecraftVersion::V_1_21
+        // Pre-1.21 UseItem has no rotation. Behind ViaRewind (legacy_combat), the server sees
+        // a modern protocol version, so apply the same single-tick grouping there as well.
+        if self.defer_bucket()
             && player.has_client_loaded()
             && let Ok(hand) = Hand::from_packet_id(packet.hand.0)
         {
@@ -107,7 +113,7 @@ impl JavaClient {
     }
 
     pub(crate) fn finish_bucket_tick(&self, player: &Arc<Player>, server: &Arc<Server>) {
-        if self.version.load() < JavaMinecraftVersion::V_1_21
+        if self.defer_bucket()
             && self
                 .pending_bucket()
                 .as_ref()
@@ -118,7 +124,7 @@ impl JavaClient {
     }
 
     pub(crate) fn flush_pending_bucket(&self, player: &Arc<Player>, server: &Arc<Server>) {
-        if self.version.load() >= JavaMinecraftVersion::V_1_21 {
+        if !self.defer_bucket() {
             return;
         }
         let Some(pending) = self.pending_bucket().take() else {

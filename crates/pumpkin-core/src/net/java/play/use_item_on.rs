@@ -178,7 +178,7 @@ impl JavaClient {
                 sync_used_hand_item(player, hand, slot_index, &before, &item);
 
                 if matches!(result, BlockActionResult::SuccessServer) {
-                    player.swing_hand(hand, true);
+                    player.swing_hand(hand, !crate::entity::knockback::active().legacy_combat);
                 }
                 return Ok(());
             }
@@ -240,7 +240,7 @@ impl JavaClient {
         }
 
         if matches!(item_result, BlockActionResult::SuccessServer) {
-            player.swing_hand(hand, true);
+            player.swing_hand(hand, !crate::entity::knockback::active().legacy_combat);
         }
 
         sync_used_hand_item(player, hand, slot_index, &before, &item);
