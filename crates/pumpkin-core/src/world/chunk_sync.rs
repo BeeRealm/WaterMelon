@@ -102,7 +102,12 @@ impl World {
 
         let chunks: Vec<SyncChunk> = chunk_positions
             .iter()
-            .filter_map(|pos| self.level.loaded_chunks.get(pos).map(|c| c.value().clone()))
+            .filter_map(|pos| {
+                self.encoded_chunk_cache.remove(pos);
+                let chunk = self.level.loaded_chunks.get(pos).map(|c| c.value().clone())?;
+                chunk.dirty.store(true, Ordering::Relaxed);
+                Some(chunk)
+            })
             .collect();
 
         if chunks.is_empty() {
