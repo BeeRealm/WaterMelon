@@ -236,8 +236,8 @@ pub fn apply_attributes(living: &LivingEntity, packed: &[NbtTag]) {
 }
 
 /// Attack speed sent to Java 1.9+ clients while `legacy_combat` is enabled
-/// so the client-side attack cooldown indicator bar stays hidden.
-pub const LEGACY_ATTACK_SPEED: f64 = 24.0;
+/// so the client-side attack cooldown indicator bar stays hidden at any CPS.
+pub const LEGACY_ATTACK_SPEED: f64 = 1024.0;
 
 /// Send updates for multiple attributes in a single packet for the given living entity.
 pub fn send_attribute_updates_for_living(
