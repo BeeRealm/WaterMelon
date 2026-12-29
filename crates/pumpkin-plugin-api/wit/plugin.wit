@@ -18816,6 +18816,26 @@ interface %world {
         set-chunk-force-loaded: func(x: s32, z: s32, forced: bool);
         /// Returns the coordinates `(x, z)` of all force-loaded chunks in this world.
         get-force-loaded-chunks: func() -> list<tuple<s32, s32>>;
+        /// Resends a single loaded chunk to all Java players currently watching it.
+        ///
+        /// Returns the total number of chunk sends dispatched across players.
+        @since(version = 0.2.1)
+        resend-chunk: async func(x: s32, z: s32) -> u32;
+        /// Resends all loaded chunks in `chunk_positions` to Java players currently watching them.
+        ///
+        /// Returns the total number of chunk sends dispatched across players.
+        @since(version = 0.2.1)
+        resend-chunks: async func(chunk-positions: list<tuple<s32, s32>>) -> u32;
+        /// Sends batched block updates to players watching the affected chunk sections.
+        ///
+        /// Uses `CMultiBlockUpdate` (Java) when a section has multiple updates, `CBlockUpdate`
+        /// for single updates, and `CUpdateBlock` for Bedrock clients.
+        @since(version = 0.2.1)
+        send-multi-block-change: func(changes: list<tuple<block-pos, u16>>);
+        /// Applies each block state update in `changes` to this world and broadcasts the
+        /// batched multi-block-change packets to players watching those sections.
+        @since(version = 0.2.1)
+        apply-and-send-multi-block-change: func(changes: list<tuple<block-pos, u16>>, %flags: block-flags);
         /// Gets the block state ID at the specified position.
         get-block-state-id: func(pos: block-pos) -> u16;
         /// Gets detailed block state information at the specified position.

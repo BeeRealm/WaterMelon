@@ -1182,6 +1182,55 @@ impl WorldHandle {
         forced.iter().map(|pos| (pos.x, pos.y)).collect()
     }
 
+    /// Resends a single loaded chunk to all Java players currently watching it.
+    ///
+    /// Returns the total number of chunk sends dispatched across players.
+    #[api(since = "0.2.1")]
+    pub async fn resend_chunk(&self, x: i32, z: i32) -> u32 {
+        self.0.resend_chunk(Vector2::new(x, z)).await as u32
+    }
+
+    /// Resends all loaded chunks in `chunk_positions` to Java players currently watching them.
+    ///
+    /// Returns the total number of chunk sends dispatched across players.
+    #[api(since = "0.2.1")]
+    pub async fn resend_chunks(&self, chunk_positions: Vec<(i32, i32)>) -> u32 {
+        let positions: Vec<Vector2<i32>> = chunk_positions
+            .into_iter()
+            .map(|(x, z)| Vector2::new(x, z))
+            .collect();
+        self.0.resend_chunks(&positions).await as u32
+    }
+
+    /// Sends batched block updates to players watching the affected chunk sections.
+    ///
+    /// Uses `CMultiBlockUpdate` (Java) when a section has multiple updates, `CBlockUpdate`
+    /// for single updates, and `CUpdateBlock` for Bedrock clients.
+    #[api(since = "0.2.1")]
+    pub fn send_multi_block_change(&self, changes: Vec<(BlockPos, u16)>) {
+        let mut internal: Vec<(InternalBlockPos, BlockStateId)> = changes
+            .into_iter()
+            .map(|(pos, state_id)| (pos.into(), BlockStateId::from(state_id)))
+            .collect();
+        self.0.send_multi_block_change(&mut internal);
+    }
+
+    /// Applies each block state update in `changes` to this world and broadcasts the
+    /// batched multi-block-change packets to players watching those sections.
+    #[api(since = "0.2.1")]
+    pub fn apply_and_send_multi_block_change(
+        &self,
+        changes: Vec<(BlockPos, u16)>,
+        flags: BlockFlags,
+    ) {
+        let mut internal: Vec<(InternalBlockPos, BlockStateId)> = changes
+            .into_iter()
+            .map(|(pos, state_id)| (pos.into(), BlockStateId::from(state_id)))
+            .collect();
+        self.0
+            .apply_and_send_multi_block_change(&mut internal, flags.into());
+    }
+
     /// Gets the block state ID at the specified position.
     #[must_use]
     pub fn get_block_state_id(&self, pos: BlockPos) -> u16 {
