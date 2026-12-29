@@ -20,7 +20,9 @@ impl AdvancementManager {
     /// Creates a new instance of `AdvancementManager` using the player data path.
     pub fn new(player_data_path: impl Into<PathBuf>, enabled: bool, save_enabled: bool) -> Self {
         let path = player_data_path.into().join("advancements");
-        if !path.exists()
+        let save_enabled = enabled && save_enabled;
+        if save_enabled
+            && !path.exists()
             && let Err(e) = create_dir_all(&path)
         {
             error!(
@@ -31,7 +33,7 @@ impl AdvancementManager {
         Self {
             advancement_path: path,
             enabled,
-            save_enabled: enabled && save_enabled,
+            save_enabled,
         }
     }
 
