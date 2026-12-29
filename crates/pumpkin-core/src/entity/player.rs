@@ -2407,10 +2407,14 @@ impl Player {
     }
 
     pub fn sync_hand_slot(&self, slot_index: usize, stack: ItemStack) {
-        self.try_send_slot_set_packet(&CSetPlayerInventory::new(
-            (slot_index as i32).into(),
-            &ItemStackSerializer::from(stack.clone()),
-        ));
+        // Java uses screen-handler slot updates (`CSetContainerSlot`) via
+        // `sync_inventory_to_client()` as the single canonical path; sending
+        // `CSetPlayerInventory` as well duplicates slot updates (especially on 1.8 ViaRewind).
+        if let ClientPlatform::Bedrock(bedrock) = self.client.as_ref()
+            && let Some(target) = bedrock_player_inventory_slot(slot_index)
+        {
+            send_bedrock_inventory_slot(bedrock, target, &stack);
+        }
         self.sync_inventory_to_client();
 
         if slot_index == self.inventory.get_selected_slot() as usize {
@@ -11128,7 +11132,11 @@ impl InventoryPlayer for Player {
     }
 
     fn enqueue_slot_set_packet(&self, packet: &CSetPlayerInventory) {
-        self.try_send_slot_set_packet(packet);
+        if let ClientPlatform::Bedrock(bedrock) = self.client.as_ref()
+            && let Some(target) = bedrock_player_inventory_slot(packet.slot.0 as usize)
+        {
+            send_bedrock_inventory_slot(bedrock, target, &packet.item.0);
+        }
         self.sync_inventory_to_client();
     }
 

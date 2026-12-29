@@ -333,11 +333,8 @@ impl JavaClient {
             .block_registry
             .place_block(player, block, server, place_context, held_stack)
         {
-            Ok(Some((final_block_pos, new_state))) => {
-                player.try_send_client_packet(&CBlockUpdate::new(
-                    final_block_pos,
-                    VarInt(i32::from(new_state.as_u16())),
-                ));
+            Ok(Some((_final_block_pos, _new_state))) => {
+                // `place_block` already broadcasts the change via `BlockFlags::NOTIFY_ALL`.
                 Ok(true)
             }
             Ok(None) => {
