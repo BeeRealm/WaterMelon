@@ -3531,7 +3531,12 @@ impl Player {
             self.send_block_change_ack(client);
         }
 
-        if self.inbound_packets.is_empty() {
+        if self.inbound_packets.is_empty()
+            && !self
+                .client
+                .java()
+                .is_some_and(crate::net::java::JavaClient::has_pending_bucket)
+        {
             return;
         }
 
@@ -3610,6 +3615,11 @@ impl Player {
             if count >= MAX_PACKETS_PER_TICK {
                 break;
             }
+        }
+
+        // Stationary legacy clients may not send a movement packet this tick.
+        if let ClientPlatform::Java(client) = self.client.as_ref() {
+            client.finish_bucket_tick(&player_arc, &server_arc);
         }
     }
 

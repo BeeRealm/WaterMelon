@@ -1,9 +1,150 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::item::{ItemBehaviour, items::bucket::EmptyBucketItem};
 use pumpkin_util::version::JavaMinecraftVersion;
+use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
+
+pub(super) const fn is_liquid_bucket(item: &Item) -> bool {
+    item.id == Item::BUCKET.id
+        || item.id == Item::WATER_BUCKET.id
+        || item.id == Item::LAVA_BUCKET.id
+}
+
+pub(in crate::net::java) struct BucketClick {
+    pub(super) hand: Hand,
+    pub(super) item_id: u16,
+    pub(super) position: BlockPos,
+    pub(super) face: BlockDirection,
+    pub(super) cursor_pos: Vector3<f32>,
+    pub(super) sequence: i32,
+    pub(super) tick: i32,
+    pub(super) teleport: i32,
+}
+
+impl BucketClick {
+    fn rotation(&self, player: &Player, rotation: (f32, f32)) -> Option<(f32, f32)> {
+        let world = player.world();
+        let trace = |(yaw, pitch), fluid| {
+            let (from, to) =
+                EmptyBucketItem.get_start_and_end_pos_with_rotation(player, yaw, pitch);
+            world.clip(&ClipContext::new(from, to, ClipBlock::Outline, fluid))
+        };
+        // UseItemOn ignores fluids. Its block can be behind the source at an edge.
+        if self.item_id == Item::BUCKET.id && !trace(rotation, ClipFluid::SourceOnly).is_miss {
+            return None;
+        }
+        let cursor = self.cursor_pos;
+        if ![cursor.x, cursor.y, cursor.z]
+            .into_iter()
+            .all(|v| (0.0..=1.0).contains(&v))
+        {
+            return None;
+        }
+        let delta = self
+            .position
+            .0
+            .to_f64()
+            .add(&cursor.to_f64())
+            .sub(&player.eye_position());
+        let aim = (
+            -delta.x.atan2(delta.z).to_degrees() as f32,
+            -delta.y.atan2(delta.horizontal_length()).to_degrees() as f32,
+        );
+        // Never trust a client block or face through a wall or outside normal reach.
+        let hit = trace(aim, ClipFluid::None);
+        (!hit.is_miss && hit.block_pos == self.position && hit.direction == self.face)
+            .then_some(aim)
+    }
+}
+
+pub(in crate::net::java) struct PendingBucket {
+    packet: SUseItem,
+    hand: Hand,
+    item_id: u16,
+    slot: u8,
+    teleport: i32,
+    tick: i32,
+}
 
 impl JavaClient {
+    fn pending_bucket(&self) -> std::sync::MutexGuard<'_, Option<PendingBucket>> {
+        self.pending_bucket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn has_pending_bucket(&self) -> bool {
+        self.version.load() < JavaMinecraftVersion::V_1_21 && self.pending_bucket().is_some()
+    }
+
+    pub(in crate::net::java) fn receive_item_use(
+        &self,
+        player: &Arc<Player>,
+        packet: SUseItem,
+        server: &Arc<Server>,
+    ) {
+        self.flush_pending_bucket(player, server);
+        // Pre-1.21 UseItem has no rotation. Wait at most one tick for movement.
+        if self.version.load() < JavaMinecraftVersion::V_1_21
+            && player.has_client_loaded()
+            && let Ok(hand) = Hand::from_packet_id(packet.hand.0)
+        {
+            let item = player.inventory.get_stack_in_hand(hand).item;
+            if !is_liquid_bucket(item) {
+                return self.handle_use_item(player, &packet, server);
+            }
+            *self.pending_bucket() = Some(PendingBucket {
+                packet,
+                hand,
+                item_id: item.id,
+                slot: player.inventory.get_selected_slot(),
+                teleport: player.teleport_id_count.load(Ordering::Relaxed),
+                tick: server.tick_count.load(Ordering::Relaxed),
+            });
+            return;
+        }
+        self.handle_use_item(player, &packet, server);
+    }
+
+    pub(crate) fn finish_bucket_tick(&self, player: &Arc<Player>, server: &Arc<Server>) {
+        if self.version.load() < JavaMinecraftVersion::V_1_21
+            && self
+                .pending_bucket()
+                .as_ref()
+                .is_some_and(|pending| pending.tick != server.tick_count.load(Ordering::Relaxed))
+        {
+            self.flush_pending_bucket(player, server);
+        }
+    }
+
+    pub(crate) fn flush_pending_bucket(&self, player: &Arc<Player>, server: &Arc<Server>) {
+        if self.version.load() >= JavaMinecraftVersion::V_1_21 {
+            return;
+        }
+        let Some(pending) = self.pending_bucket().take() else {
+            return;
+        };
+        if self.is_closed()
+            || !player.living_entity.is_alive()
+            || player.teleport_id_count.load(Ordering::Relaxed) != pending.teleport
+            || (pending.hand == Hand::Right && player.inventory.get_selected_slot() != pending.slot)
+            || player.gamemode.load() == GameMode::Spectator
+            || server
+                .tick_count
+                .load(Ordering::Relaxed)
+                .wrapping_sub(pending.tick) as u32
+                > 1
+            || player.inventory.get_stack_in_hand(pending.hand).item.id != pending.item_id
+        {
+            self.bucket_click.store(None);
+            self.update_sequence(pending.packet.sequence.0);
+            return;
+        }
+        self.handle_use_item(player, &pending.packet, server);
+    }
+
     pub fn handle_use_item(&self, player: &Arc<Player>, use_item: &SUseItem, server: &Arc<Server>) {
+        let click = self.bucket_click.take();
         if !player.has_client_loaded() {
             return;
         }
@@ -36,14 +177,33 @@ impl JavaClient {
 
         crate::item::record_item_use(player, item_in_hand.item);
 
-        let hit = player.world().clip(&pumpkin_world::clip::ClipContext::new(
+        let rotation = if self.version.load() >= JavaMinecraftVersion::V_1_21 {
+            (use_item.yaw, use_item.pitch)
+        } else {
+            player.rotation()
+        };
+        let (use_yaw, use_pitch) = click
+            .filter(|click| {
+                click.hand == hand
+                    && click.item_id == item_in_hand.item.id
+                    && click.teleport == player.teleport_id_count.load(Ordering::Relaxed)
+                    && server
+                        .tick_count
+                        .load(Ordering::Relaxed)
+                        .wrapping_sub(click.tick) as u32
+                        <= 1
+                    && (use_item.sequence.0 == click.sequence.wrapping_add(1)
+                        || (use_item.sequence.0 == 0 && click.sequence == 0))
+            })
+            .and_then(|click| click.rotation(player, rotation))
+            .unwrap_or(rotation);
+        let hit = player.world().clip(&ClipContext::new(
             player.eye_position(),
-            player.eye_position().add(
-                &(Vector3::rotation_vector(f64::from(use_item.pitch), f64::from(use_item.yaw))
-                    * 4.5),
-            ),
-            pumpkin_world::clip::ClipBlock::Outline,
-            pumpkin_world::clip::ClipFluid::None,
+            player
+                .eye_position()
+                .add(&(Vector3::rotation_vector(f64::from(use_pitch), f64::from(use_yaw)) * 4.5)),
+            ClipBlock::Outline,
+            ClipFluid::None,
         ));
 
         let event = if hit.is_miss {
@@ -67,11 +227,6 @@ impl JavaClient {
             )
         };
         let stack_for_use = item_in_hand.clone();
-        let (use_yaw, use_pitch) = if self.version.load() >= JavaMinecraftVersion::V_1_21 {
-            (use_item.yaw, use_item.pitch)
-        } else {
-            player.rotation()
-        };
         Self::prepare_hand_item_for_use(player, hand, &mut item_in_hand);
 
         send_cancellable_blocking! {{
@@ -176,5 +331,101 @@ impl JavaClient {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .send_content_updates();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use pumpkin_data::{dimension::Dimension, packet::CURRENT_MC_VERSION};
+    use pumpkin_protocol::{ClientPacket, RawPacket};
+    use pumpkin_world::chunk::ChunkData;
+
+    fn packet<T: ClientPacket>(value: &T) -> Result<RawPacket, Box<dyn std::error::Error>> {
+        let mut data = Vec::new();
+        value.write_packet_data(&mut data, &CURRENT_MC_VERSION)?;
+        Ok(RawPacket {
+            id: T::to_id(CURRENT_MC_VERSION),
+            payload: data.into(),
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bucket_flick_uses_visible_face_but_pickup_stops_at_source()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let wall = BlockPos::new(4, 65, 7);
+        world
+            .level
+            .loaded_chunks
+            .insert(wall.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(&wall, Block::STONE.default_state.id, BlockFlags::empty());
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Bucket")?;
+        player.set_client_loaded(true);
+        player.permission_lvl.store(PermissionLvl::Four);
+        player.get_entity().set_pos(Vector3::new(4.5, 64.0, 4.5));
+        let client = player.client.java().ok_or("expected Java client")?;
+        let hand = Hand::Left;
+        player
+            .inventory
+            .set_stack_in_hand(hand, ItemStack::new(1, &Item::LAVA_BUCKET));
+        let click = |sequence| SUseItemOn {
+            hand: VarInt(hand.packet_id().into()),
+            position: wall,
+            face: VarInt(BlockDirection::North.to_index().into()),
+            cursor_pos: Vector3::new(0.95, 0.62, 0.0),
+            inside_block: false,
+            is_against_world_border: false,
+            sequence: VarInt(sequence),
+        };
+        let use_item = |sequence, pitch| SUseItem {
+            hand: VarInt(hand.packet_id().into()),
+            sequence: VarInt(sequence),
+            yaw: 0.0,
+            pitch,
+        };
+        client.handle_use_item_on(&player, &click(1), &server)?;
+        client.handle_use_item(&player, &use_item(2, -80.0), &server);
+        let source = wall.add(0, 0, -1);
+        assert_eq!(world.get_block(&source), &Block::LAVA);
+        assert_eq!(player.inventory.get_stack_in_hand(hand).item, &Item::BUCKET);
+
+        client.version.store(JavaMinecraftVersion::V_1_20_5);
+        // The old rotation hits stone, so a miss-only fallback cannot mask stale aim.
+        world.set_block_state(
+            &wall.add(-2, 0, -3),
+            Block::STONE.default_state.id,
+            BlockFlags::empty(),
+        );
+        player.get_entity().set_rotation(90.0, 0.0);
+        player.inbound_packets.push(packet(&click(3))?);
+        player.inbound_packets.push(packet(&use_item(4, 0.0))?);
+        player.process_inbound_packets();
+        assert_eq!(world.get_block(&source), &Block::LAVA);
+        server.update_tick_times(1);
+        player.inbound_packets.push(packet(&SPlayerRotation {
+            yaw: 0.0,
+            pitch: 0.0,
+            ground: true,
+            horizontal_collision: false,
+        })?);
+        player.process_inbound_packets();
+        assert_eq!(world.get_block(&source), &Block::AIR);
+        assert_eq!(
+            player.inventory.get_stack_in_hand(hand).item,
+            &Item::LAVA_BUCKET
+        );
+        // No movement packet at all: use the last accepted look on the following tick.
+        player.inbound_packets.push(packet(&use_item(5, -80.0))?);
+        player.process_inbound_packets();
+        assert_eq!(world.get_block(&source), &Block::AIR);
+        server.update_tick_times(1);
+        player.process_inbound_packets();
+        assert_eq!(world.get_block(&source), &Block::LAVA);
+        world.level.shutdown().await;
+        Ok(())
     }
 }

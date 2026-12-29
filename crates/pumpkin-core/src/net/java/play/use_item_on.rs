@@ -15,6 +15,8 @@ impl JavaClient {
         use_item_on: &SUseItemOn,
         server: &Arc<Server>,
     ) -> Result<(), BlockPlacingError> {
+        self.flush_pending_bucket(player, server);
+        self.bucket_click.store(None);
         if !player.has_client_loaded() {
             return Ok(());
         }
@@ -243,6 +245,21 @@ impl JavaClient {
 
         sync_used_hand_item(player, hand, slot_index, &before, &item);
 
+        if still_in_world
+            && !item_result.consumes_action()
+            && super::use_item::is_liquid_bucket(item.item)
+        {
+            self.bucket_click.store(Some(super::use_item::BucketClick {
+                hand,
+                item_id: item.item.id,
+                position,
+                face,
+                cursor_pos,
+                sequence: use_item_on.sequence.0,
+                tick: server.tick_count.load(Ordering::Relaxed),
+                teleport: player.teleport_id_count.load(Ordering::Relaxed),
+            }));
+        }
         Ok(())
     }
 
@@ -995,10 +1012,11 @@ mod tests {
 
         let switch_world = Arc::new(SwitchWorld(
             AtomicBool::new(false),
-            server.create_world(
+            server.try_create_world_with_seed(
                 "other-world".into(),
-                pumpkin_data::dimension::Dimension::THE_NETHER.clone(),
-            ),
+                pumpkin_data::dimension::Dimension::OVERWORLD.clone(),
+                None,
+            )?,
         ));
         server
             .plugin_manager

@@ -240,6 +240,8 @@ pub struct JavaClient {
     suspend_flushing: Arc<AtomicBool>,
     /// Set by the outgoing writer while it runs a `PacketSentEvent` transform.
     writer_in_transform: Arc<AtomicBool>,
+    bucket_click: AtomicCell<Option<play::use_item::BucketClick>>,
+    pending_bucket: std::sync::Mutex<Option<play::use_item::PendingBucket>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -285,6 +287,8 @@ impl JavaClient {
             last_keep_alive_time: AtomicCell::new(Instant::now()),
             last_packet_time: AtomicCell::new(Instant::now()),
             pending_keep_alives: std::sync::Mutex::new(Vec::new()),
+            bucket_click: AtomicCell::new(None),
+            pending_bucket: std::sync::Mutex::new(None),
             packet_sequence: AtomicI32::new(-1),
             pending_block_entity_resync: std::sync::Mutex::new(Vec::new()),
             packet_limiter: pending.packet_limiter,
@@ -1398,6 +1402,7 @@ impl JavaClient {
                     server,
                     &SPlayerPosition::read(&mut payload, &version)?,
                 );
+                self.flush_pending_bucket(player, server);
             }
             id if id == SPlayerPositionRotation::to_id(version) => {
                 self.handle_position_rotation(
@@ -1405,6 +1410,7 @@ impl JavaClient {
                     server,
                     &SPlayerPositionRotation::read(&mut payload, &version)?,
                 );
+                self.flush_pending_bucket(player, server);
             }
             id if id == SPlayerRotation::to_id(version) => {
                 self.handle_rotation(
@@ -1412,6 +1418,7 @@ impl JavaClient {
                     server,
                     &SPlayerRotation::read(&mut payload, &version)?,
                 );
+                self.flush_pending_bucket(player, server);
             }
             id if id == SSetPlayerGround::to_id(version) => {
                 self.handle_player_ground(
@@ -1419,6 +1426,7 @@ impl JavaClient {
                     server,
                     &SSetPlayerGround::read(&mut payload, &version)?,
                 );
+                self.flush_pending_bucket(player, server);
             }
             id if id == SPickItemFromBlock::to_id(version) => {
                 self.handle_pick_item_from_block(
@@ -1492,6 +1500,7 @@ impl JavaClient {
                 )?);
             }
             id if id == SSetHeldItem::to_id(version) => {
+                self.flush_pending_bucket(player, server);
                 self.handle_set_held_item(
                     server,
                     player,
@@ -1521,7 +1530,7 @@ impl JavaClient {
                 )?;
             }
             id if id == SUseItem::to_id(version) => {
-                self.handle_use_item(player, &SUseItem::read(&mut payload, &version)?, server);
+                self.receive_item_use(player, SUseItem::read(&mut payload, &version)?, server);
             }
             id if id == SCommandSuggestion::to_id(version) => {
                 self.handle_command_suggestion(
