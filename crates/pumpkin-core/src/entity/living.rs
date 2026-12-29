@@ -2477,6 +2477,7 @@ impl LivingEntity {
             self.movement_input.store(Vector3::new(0.0, input.y, 0.0));
         } else if let Some(mob) = caller.get_mob()
             && !mob.get_mob_entity().is_no_ai()
+            && self.entity.world.load().is_mob_ai_enabled()
             && !client_controlled
         {
             // Prepare old motion before controllers produce this tick's inputs.

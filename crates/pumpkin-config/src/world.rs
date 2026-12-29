@@ -28,6 +28,22 @@ pub struct LevelConfig {
     #[serde(default)]
     #[toml(default = Self::default().chunk_io_threads)]
     pub chunk_io_threads: usize,
+    /// Default natural mob spawning & spawners for worlds (does not block plugin spawns).
+    #[serde(default = "default_true")]
+    #[toml(default = Self::default().spawn_mobs)]
+    pub spawn_mobs: bool,
+    /// Default mob AI ticking (sensing, goals, navigation) for worlds.
+    #[serde(default = "default_true")]
+    #[toml(default = Self::default().mob_ai)]
+    pub mob_ai: bool,
+    /// Default raid ticking for worlds. Disable on minigame servers to save CPU.
+    #[serde(default = "default_true")]
+    #[toml(default = Self::default().enable_raids)]
+    pub enable_raids: bool,
+    /// Default chunk weather ticking (thunder, ice, snow, cauldron precipitation).
+    #[serde(default = "default_true")]
+    #[toml(default = Self::default().enable_weather)]
+    pub enable_weather: bool,
     // TODO: More options
 }
 
@@ -87,6 +103,10 @@ const fn default_autosave_ticks() -> u64 {
     6000 // Default to 5 minutes at 20 TPS
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 impl Default for LevelConfig {
     fn default() -> Self {
         Self {
@@ -95,6 +115,10 @@ impl Default for LevelConfig {
             autosave_ticks: default_autosave_ticks(),
             entity_islands: EntityIslandsConfig::default(),
             chunk_io_threads: 0,
+            spawn_mobs: true,
+            mob_ai: true,
+            enable_raids: true,
+            enable_weather: true,
         }
     }
 }

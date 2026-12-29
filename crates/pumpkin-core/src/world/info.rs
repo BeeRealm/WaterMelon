@@ -148,13 +148,16 @@ impl World {
 
     pub fn is_spawning_monsters(&self) -> bool {
         let level_data = self.level_info.load();
-        level_data.game_rules.spawn_mobs && level_data.game_rules.spawn_monsters
+        self.is_natural_spawning_enabled()
+            && level_data.game_rules.spawn_mobs
+            && level_data.game_rules.spawn_monsters
     }
 
     /// Returns whether monsters can be spawned in the world
     pub fn should_spawn_monsters(&self) -> bool {
         let level_data = self.level_info.load();
-        level_data.game_rules.spawn_mobs
+        self.is_natural_spawning_enabled()
+            && level_data.game_rules.spawn_mobs
             && level_data.game_rules.spawn_monsters
             && level_data.difficulty != Difficulty::Peaceful
     }

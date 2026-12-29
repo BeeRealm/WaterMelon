@@ -4512,8 +4512,12 @@ impl Entity {
             return false;
         };
 
+        let is_vanilla = portal_world.dimension == Dimension::OVERWORLD
+            || portal_world.dimension == Dimension::THE_NETHER
+            || portal_world.dimension == Dimension::THE_END;
         if (portal_world.dimension == Dimension::THE_NETHER && !server.basic_config.allow_nether)
             || (portal_world.dimension == Dimension::THE_END && !server.basic_config.allow_end)
+            || (!is_vanilla && !server.basic_config.allow_custom_dimensions)
         {
             return false;
         }

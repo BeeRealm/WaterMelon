@@ -433,6 +433,14 @@ pub struct World {
     pending_forced_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pending_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    /// Per-world natural mob spawning toggle (does not block explicit plugin/pet spawns).
+    natural_spawning_enabled: std::sync::atomic::AtomicBool,
+    /// Per-world mob AI ticking toggle (sensing, goals, navigation).
+    mob_ai_enabled: std::sync::atomic::AtomicBool,
+    /// Per-world raid ticking toggle.
+    raids_enabled: std::sync::atomic::AtomicBool,
+    /// Per-world chunk weather ticking toggle.
+    weather_enabled: std::sync::atomic::AtomicBool,
     /// `GameTest` force leases, separate from persistent `/forceload` chunks.
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
     /// Mode changes temporarily replace the block entity, so the edit lock must outlive it.
@@ -646,6 +654,10 @@ impl World {
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             pending_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
+            natural_spawning_enabled: std::sync::atomic::AtomicBool::new(true),
+            mob_ai_enabled: std::sync::atomic::AtomicBool::new(true),
+            raids_enabled: std::sync::atomic::AtomicBool::new(true),
+            weather_enabled: std::sync::atomic::AtomicBool::new(true),
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             server,
             command_block_edit_lock: std::sync::Mutex::new(()),
@@ -659,6 +671,51 @@ impl World {
             encoded_chunk_cache: DashMap::new(),
             entity_tracker: entity_tracker::EntityTracker::new(),
         }
+    }
+
+    /// Returns whether natural mob spawning and spawners run in this world.
+    #[must_use]
+    pub fn is_natural_spawning_enabled(&self) -> bool {
+        self.natural_spawning_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Enables or disables natural mob spawning in this world (does not block explicit plugin spawns).
+    pub fn set_natural_spawning_enabled(&self, enabled: bool) {
+        self.natural_spawning_enabled
+            .store(enabled, Ordering::Relaxed);
+    }
+
+    /// Returns whether mob AI (sensing, goals, navigation) ticks in this world.
+    #[must_use]
+    pub fn is_mob_ai_enabled(&self) -> bool {
+        self.mob_ai_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Enables or disables mob AI ticking in this world without modifying entity `NoAI` NBT.
+    pub fn set_mob_ai_enabled(&self, enabled: bool) {
+        self.mob_ai_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Returns whether raid ticking runs in this world.
+    #[must_use]
+    pub fn is_raids_enabled(&self) -> bool {
+        self.raids_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Enables or disables raid ticking in this world.
+    pub fn set_raids_enabled(&self, enabled: bool) {
+        self.raids_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Returns whether chunk weather ticking runs in this world.
+    #[must_use]
+    pub fn is_weather_enabled(&self) -> bool {
+        self.weather_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Enables or disables chunk weather ticking in this world.
+    pub fn set_weather_enabled(&self, enabled: bool) {
+        self.weather_enabled.store(enabled, Ordering::Relaxed);
     }
 
     fn finish_generated_blocks(self: &Arc<Self>, loaded: &FxHashSet<ChunkPos>) {
@@ -1707,7 +1764,7 @@ impl World {
         self.handling_tick.store(true, Ordering::Relaxed);
         self.update_active_chunks();
         self.tick_environment();
-        {
+        if self.is_raids_enabled() {
             let _raids_tick = self
                 .raids_tick_lock
                 .lock()
@@ -2472,7 +2529,7 @@ impl World {
         let (spawn_mobs, spawn_monsters, peaceful) = {
             let lock = self.level_info.load();
             (
-                lock.game_rules.spawn_mobs,
+                lock.game_rules.spawn_mobs && self.is_natural_spawning_enabled(),
                 lock.game_rules.spawn_monsters,
                 lock.difficulty == Difficulty::Peaceful,
             )
@@ -2481,8 +2538,10 @@ impl World {
         let spawn_list = spawn_list_for_tick(self, &spawn_state, spawn_mobs, spawn_enemies);
 
         // 5. Chunk Weather (thunder, ice, snow, cauldron precipitation)
-        for &chunk_pos in active_chunks.iter() {
-            self.tick_chunk_weather(chunk_pos, random_tick_speed);
+        if self.is_weather_enabled() {
+            for &chunk_pos in active_chunks.iter() {
+                self.tick_chunk_weather(chunk_pos, random_tick_speed);
+            }
         }
 
         // 6. Vanilla `tickSpawningChunk`: inhabited time, then spawning, in shuffled order.

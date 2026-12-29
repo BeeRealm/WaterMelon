@@ -663,6 +663,25 @@ impl Server {
             .unwrap_or_else(|| self.get_world_from_dimension(&Dimension::OVERWORLD))
     }
 
+    fn validate_dimension_allowed(&self, dimension: &Dimension) -> Result<(), String> {
+        if dimension == &Dimension::THE_NETHER && !self.basic_config.allow_nether {
+            return Err("Nether dimension is disabled in configuration (allow_nether = false)".into());
+        }
+        if dimension == &Dimension::THE_END && !self.basic_config.allow_end {
+            return Err("End dimension is disabled in configuration (allow_end = false)".into());
+        }
+        let is_vanilla = dimension == &Dimension::OVERWORLD
+            || dimension == &Dimension::THE_NETHER
+            || dimension == &Dimension::THE_END;
+        if !is_vanilla && !self.basic_config.allow_custom_dimensions {
+            return Err(format!(
+                "Custom dimension '{}' is disabled in configuration (allow_custom_dimensions = false)",
+                dimension.minecraft_name
+            ));
+        }
+        Ok(())
+    }
+
     /// Creates a 100% in-memory ephemeral world with the provided generator.
     ///
     /// No directories, region files, `level.dat`, or dimension metadata are ever created
@@ -674,6 +693,7 @@ impl Server {
         seed: i64,
         world_gen: Arc<WorldGenerator>,
     ) -> Result<Arc<World>, String> {
+        self.validate_dimension_allowed(&dimension)?;
         let name = PathBuf::from(name);
         let world = {
             let _creating = self.lock_world_creation();
@@ -744,6 +764,7 @@ impl Server {
         dimension: Dimension,
         seed: Option<i64>,
     ) -> Result<Arc<World>, String> {
+        self.validate_dimension_allowed(&dimension)?;
         let name = PathBuf::from(name);
         let world = {
             let _creating = self.lock_world_creation();
@@ -818,6 +839,7 @@ impl Server {
         seed_override: Option<i64>,
         build_generator: impl FnOnce(&WorldGenerator) -> Result<Arc<WorldGenerator>, String>,
     ) -> Result<Arc<World>, String> {
+        self.validate_dimension_allowed(&dimension)?;
         let name = PathBuf::from(name);
         let world = {
             let _creating = self.lock_world_creation();
@@ -974,6 +996,10 @@ impl Server {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
         let mut world = World::load(level, l_info, dimension, registry, weak);
+        world.set_natural_spawning_enabled(self.advanced_config.world.spawn_mobs);
+        world.set_mob_ai_enabled(self.advanced_config.world.mob_ai);
+        world.set_raids_enabled(self.advanced_config.world.enable_raids);
+        world.set_weather_enabled(self.advanced_config.world.enable_weather);
         if let Some(sibling) = self
             .worlds
             .load()

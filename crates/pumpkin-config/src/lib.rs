@@ -245,6 +245,9 @@ pub struct BasicConfiguration {
     /// Whether the End dimension is enabled.
     #[toml(default = Self::default().allow_end)]
     pub allow_end: bool,
+    /// Whether custom/non-vanilla dimensions are allowed to be created or entered.
+    #[toml(default = Self::default().allow_custom_dimensions)]
+    pub allow_custom_dimensions: bool,
     /// Whether the server is in hardcore mode.
     #[toml(default = Self::default().hardcore)]
     pub hardcore: bool,
@@ -313,6 +316,7 @@ impl Default for BasicConfiguration {
             op_permission_level: PermissionLvl::Four,
             allow_nether: true,
             allow_end: true,
+            allow_custom_dimensions: true,
             hardcore: false,
             tps: 20.0,
             default_gamemode: GameMode::Survival,
