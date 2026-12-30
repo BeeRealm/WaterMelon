@@ -164,6 +164,9 @@ impl JavaClient {
         self.update_sequence(use_item.sequence.0);
 
         let mut item_in_hand = inventory.get_stack_in_hand(hand);
+        if item_in_hand.is_empty() {
+            return;
+        }
 
         let mut consume_event =
             crate::plugin::api::events::player::player_item_consume::PlayerItemConsumeEvent::new(
@@ -355,18 +358,179 @@ impl JavaClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support;
+    use crate::entity::{ai::test_support, player::InboundPacket};
+    use crate::plugin::server::packet::monotonic_nanos_now;
     use pumpkin_data::{dimension::Dimension, packet::CURRENT_MC_VERSION};
     use pumpkin_protocol::{ClientPacket, RawPacket};
     use pumpkin_world::chunk::ChunkData;
 
-    fn packet<T: ClientPacket>(value: &T) -> Result<RawPacket, Box<dyn std::error::Error>> {
+    fn packet<T: ClientPacket>(value: &T) -> Result<InboundPacket, Box<dyn std::error::Error>> {
         let mut data = Vec::new();
         value.write_packet_data(&mut data, &CURRENT_MC_VERSION)?;
-        Ok(RawPacket {
-            id: T::to_id(CURRENT_MC_VERSION),
-            payload: data.into(),
-        })
+        Ok(InboundPacket::new(
+            RawPacket {
+                id: T::to_id(CURRENT_MC_VERSION),
+                payload: data.into(),
+            },
+            monotonic_nanos_now(),
+        ))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropping_food_updates_the_hotbar_and_stops_consumption()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::packet::clientbound::play::CONTAINER_SET_SLOT;
+        use pumpkin_protocol::{
+            codec::item_stack_seralizer::ItemStackSerializer, java::client::play::CKeepAlive,
+            java::packet_decoder::TCPNetworkDecoder, ser::NetworkReadExt,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "FoodDrop")?;
+        player.set_client_loaded(true);
+        player.get_entity().set_pos(Vector3::new(4.5, 64.0, 4.5));
+        player.hunger_manager.level.store(10);
+        let client = player.client.java().ok_or("expected Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        player
+            .inventory
+            .set_held_item(ItemStack::new(2, &Item::BEEF));
+        player
+            .screen_handler_sync_handler
+            .store_player(player.clone());
+        player.on_screen_handler_opened(&player.player_screen_handler);
+        assert!(client.try_send_packet(&CKeepAlive::new(1)));
+        test_support::read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 1).await?;
+
+        let use_food = SUseItem {
+            hand: VarInt(Hand::Right.packet_id().into()),
+            sequence: VarInt(1),
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        let drop_action = |status: Status| SPlayerAction {
+            status: VarInt(status as i32),
+            position: BlockPos::new(0, 0, 0),
+            face: 0,
+            sequence: VarInt(0),
+        };
+        player.inbound_packets.push(packet(&use_food)?);
+        player
+            .inbound_packets
+            .push(packet(&drop_action(Status::DropItem))?);
+        player.process_inbound_packets();
+        let living = &player.living_entity;
+        living.tick(player.as_ref(), &server);
+        assert!(living.item_use_time.load(Ordering::Relaxed) > 0);
+        assert_eq!(player.inventory.held_item().item_count, 1);
+        assert!(client.try_send_packet(&CKeepAlive::new(2)));
+        let packets =
+            test_support::read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 2)
+                .await?;
+        let mut slot = packets
+            .iter()
+            .find(|p| p.id == CONTAINER_SET_SLOT.0)
+            .ok_or("missing hotbar update after drop")?
+            .payload
+            .as_ref();
+        assert_eq!(slot.get_container_id(&CURRENT_MC_VERSION)?.0, 0);
+        let _revision = slot.get_var_int()?;
+        assert_eq!(slot.get_i16_be()?, 36);
+        let remaining =
+            ItemStackSerializer::read_with_version(&mut slot, &CURRENT_MC_VERSION)?.to_stack();
+        assert_eq!((remaining.item, remaining.item_count), (&Item::BEEF, 1));
+
+        living.item_use_time.store(1, Ordering::Relaxed);
+        player
+            .inbound_packets
+            .push(packet(&drop_action(Status::DropItemStack))?);
+        player.inbound_packets.push(packet(&use_food)?);
+        player.process_inbound_packets();
+        assert_eq!(living.item_use_time.load(Ordering::Relaxed), 0);
+        living.tick(player.as_ref(), &server);
+        assert_eq!(player.hunger_manager.level.load(), 10);
+        assert_eq!(player.inventory.held_item().item, &Item::AIR);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn food_use_requires_a_nonempty_matching_hand() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "FoodUse")?;
+        player.set_client_loaded(true);
+        player.get_entity().set_pos(Vector3::new(4.5, 64.0, 4.5));
+        let client = player.client.java().ok_or("expected Java client")?;
+        let living = &player.living_entity;
+        for hand in [Hand::Right, Hand::Left] {
+            player.hunger_manager.level.store(10);
+            let use_food = SUseItem {
+                hand: VarInt(hand.packet_id().into()),
+                sequence: VarInt(1),
+                yaw: 0.0,
+                pitch: 0.0,
+            };
+            let food = ItemStack::new(1, &Item::BEEF);
+            player
+                .inventory
+                .set_stack_in_hand(hand, food.copy_with_count(0));
+            client.handle_use_item(&player, &use_food, &server);
+            assert_eq!(living.item_use_time.load(Ordering::Relaxed), 0);
+
+            // A menu action can empty the hand on the last tick without a drop packet.
+            living.set_active_hand(hand, food.clone(), 1);
+            living.tick(player.as_ref(), &server);
+            assert_eq!(player.hunger_manager.level.load(), 10);
+            assert!(player.inventory.get_stack_in_hand(hand).is_empty());
+
+            player.inventory.set_stack_in_hand(hand, food.clone());
+            client.handle_use_item(&player, &use_food, &server);
+            assert!(living.item_use_time.load(Ordering::Relaxed) > 0);
+            player
+                .inventory
+                .set_stack_in_hand(hand, ItemStack::new(1, &Item::DIAMOND));
+            living.tick(player.as_ref(), &server);
+            assert_eq!(living.item_use_time.load(Ordering::Relaxed), 0);
+            assert_eq!(player.hunger_manager.level.load(), 10);
+            assert_eq!(
+                player.inventory.get_stack_in_hand(hand).item,
+                &Item::DIAMOND
+            );
+
+            player.inventory.set_stack_in_hand(hand, food);
+            client.handle_use_item(&player, &use_food, &server);
+            assert!(living.item_use_time.load(Ordering::Relaxed) > 0);
+            if hand == Hand::Left {
+                player
+                    .inventory
+                    .set_held_item(ItemStack::new(1, &Item::BEEF));
+                player.drop_held_item(false);
+                assert!(living.item_use_time.load(Ordering::Relaxed) > 0);
+            }
+            living.item_use_time.store(1, Ordering::Relaxed);
+            living.tick(player.as_ref(), &server);
+            assert!(player.hunger_manager.level.load() > 10);
+            assert!(player.inventory.get_stack_in_hand(hand).is_empty());
+        }
+
+        let potion = ItemStack::new(1, &Item::POTION);
+        for (mode, expected) in [
+            (GameMode::Survival, &Item::GLASS_BOTTLE),
+            (GameMode::Creative, &Item::POTION),
+        ] {
+            player.gamemode.store(mode);
+            player.inventory.set_held_item(potion.clone());
+            living.set_active_hand(Hand::Right, potion.clone(), 1);
+            living.tick(player.as_ref(), &server);
+            assert_eq!(player.inventory.held_item().item, expected);
+        }
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
