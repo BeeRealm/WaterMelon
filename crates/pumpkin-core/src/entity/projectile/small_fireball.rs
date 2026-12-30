@@ -39,6 +39,14 @@ impl SmallFireballEntity {
             HurtingProjectile::DEFAULT_ACCELERATION_POWER,
         );
         thrown.assign_directional_movement(direction);
+        if let Some(server) = thrown.entity.world.load().server.upgrade() {
+            let launch_event =
+                crate::plugin::api::events::entity::projectile_launch::ProjectileLaunchEvent::new(
+                    thrown.entity.entity_id,
+                    Some(shooter.entity_id),
+                );
+            server.plugin_manager.fire_blocking(&server, launch_event);
+        }
         Self { thrown }
     }
 }
@@ -88,7 +96,21 @@ impl EntityBase for SmallFireballEntity {
     }
 
     fn on_hit(&self, hit: ProjectileHit) {
-        let world = self.get_entity().world.load();
+        let self_entity = self.get_entity();
+        let world = self_entity.world.load();
+        if let Some(server) = world.server.upgrade() {
+            let hit_entity = match &hit {
+                ProjectileHit::Block { .. } => None,
+                ProjectileHit::Entity { entity, .. } => Some(entity.get_entity().entity_id),
+            };
+            let hit_event =
+                crate::plugin::api::events::entity::projectile_hit::ProjectileHitEvent::new(
+                    self_entity.entity_id,
+                    hit.hit_pos(),
+                    hit_entity,
+                );
+            server.plugin_manager.fire_blocking(&server, hit_event);
+        }
         let owner = self.thrown.owner.get(&world);
         match hit {
             ProjectileHit::Entity {

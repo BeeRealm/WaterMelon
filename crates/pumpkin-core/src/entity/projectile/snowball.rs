@@ -36,6 +36,14 @@ impl SnowballEntity {
 
     pub fn new_shot(entity: Entity, shooter: &Entity) -> Self {
         let thrown = ThrownItemEntity::new(entity, shooter, GRAVITY);
+        if let Some(server) = thrown.entity.world.load().server.upgrade() {
+            let launch_event =
+                crate::plugin::api::events::entity::projectile_launch::ProjectileLaunchEvent::new(
+                    thrown.entity.entity_id,
+                    Some(shooter.entity_id),
+                );
+            server.plugin_manager.fire_blocking(&server, launch_event);
+        }
         Self {
             thrown,
             item_stack: RwLock::new(ItemStack::new(1, &Item::SNOWBALL)),
@@ -86,7 +94,22 @@ impl EntityBase for SnowballEntity {
     }
 
     fn on_hit(&self, hit: crate::entity::projectile::ProjectileHit) {
-        let world = self.get_entity().world.load();
+        let self_entity = self.get_entity();
+        let world = self_entity.world.load();
+
+        if let Some(server) = world.server.upgrade() {
+            let hit_entity = match &hit {
+                ProjectileHit::Block { .. } => None,
+                ProjectileHit::Entity { entity, .. } => Some(entity.get_entity().entity_id),
+            };
+            let hit_event =
+                crate::plugin::api::events::entity::projectile_hit::ProjectileHitEvent::new(
+                    self_entity.entity_id,
+                    hit.hit_pos(),
+                    hit_entity,
+                );
+            server.plugin_manager.fire_blocking(&server, hit_event);
+        }
 
         if let ProjectileHit::Entity {
             ref entity,

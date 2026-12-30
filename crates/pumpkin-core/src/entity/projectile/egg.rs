@@ -43,6 +43,14 @@ impl EggEntity {
         let thrown = ThrownItemEntity::new(entity, shooter, GRAVITY);
         // Default slight upward velocity
         thrown.entity.set_velocity(Vector3::new(0.0, 0.1, 0.0));
+        if let Some(server) = thrown.entity.world.load().server.upgrade() {
+            let launch_event =
+                crate::plugin::api::events::entity::projectile_launch::ProjectileLaunchEvent::new(
+                    thrown.entity.entity_id,
+                    Some(shooter.entity_id),
+                );
+            server.plugin_manager.fire_blocking(&server, launch_event);
+        }
 
         Self {
             thrown,
@@ -91,9 +99,26 @@ impl EntityBase for EggEntity {
         None
     }
     fn on_hit(&self, hit: crate::entity::projectile::ProjectileHit) {
-        let world = self.get_entity().world.load();
+        let self_entity = self.get_entity();
+        let world = self_entity.world.load();
         let hit_pos = hit.hit_pos();
         let normal = hit.normal();
+
+        if let Some(server) = world.server.upgrade() {
+            let hit_entity = match &hit {
+                crate::entity::projectile::ProjectileHit::Block { .. } => None,
+                crate::entity::projectile::ProjectileHit::Entity { entity, .. } => {
+                    Some(entity.get_entity().entity_id)
+                }
+            };
+            let hit_event =
+                crate::plugin::api::events::entity::projectile_hit::ProjectileHitEvent::new(
+                    self_entity.entity_id,
+                    hit_pos,
+                    hit_entity,
+                );
+            server.plugin_manager.fire_blocking(&server, hit_event);
+        }
 
         if let crate::entity::projectile::ProjectileHit::Entity { ref entity, .. } = hit {
             let owner = self.thrown.owner.get(&world);

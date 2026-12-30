@@ -51,6 +51,14 @@ impl FireballEntity {
     pub fn new_shot(entity: Entity, shooter: &Entity, direction: Vector3<f64>) -> Self {
         let fireball = Self::from_projectile(ThrownItemEntity::owned(entity, shooter, 0.0));
         fireball.thrown.assign_directional_movement(direction);
+        if let Some(server) = fireball.thrown.entity.world.load().server.upgrade() {
+            let launch_event =
+                crate::plugin::api::events::entity::projectile_launch::ProjectileLaunchEvent::new(
+                    fireball.thrown.entity.entity_id,
+                    Some(shooter.entity_id),
+                );
+            server.plugin_manager.fire_blocking(&server, launch_event);
+        }
         fireball
     }
 
@@ -175,7 +183,21 @@ impl EntityBase for FireballEntity {
     }
 
     fn on_hit(&self, hit: ProjectileHit) {
-        let world = self.get_entity().world.load();
+        let self_entity = self.get_entity();
+        let world = self_entity.world.load();
+        if let Some(server) = world.server.upgrade() {
+            let hit_entity = match &hit {
+                ProjectileHit::Block { .. } => None,
+                ProjectileHit::Entity { entity, .. } => Some(entity.get_entity().entity_id),
+            };
+            let hit_event =
+                crate::plugin::api::events::entity::projectile_hit::ProjectileHitEvent::new(
+                    self_entity.entity_id,
+                    hit.hit_pos(),
+                    hit_entity,
+                );
+            server.plugin_manager.fire_blocking(&server, hit_event);
+        }
         if let ProjectileHit::Entity {
             ref entity,
             hit_pos,

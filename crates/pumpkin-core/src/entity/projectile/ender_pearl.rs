@@ -46,6 +46,14 @@ impl EnderPearlEntity {
     pub fn new_shot(entity: Entity, shooter: &Entity) -> Self {
         let thrown = ThrownItemEntity::new(entity, shooter, GRAVITY);
         thrown.entity.set_velocity(Vector3::new(0.0, 0.1, 0.0));
+        if let Some(server) = thrown.entity.world.load().server.upgrade() {
+            let launch_event =
+                crate::plugin::api::events::entity::projectile_launch::ProjectileLaunchEvent::new(
+                    thrown.entity.entity_id,
+                    Some(shooter.entity_id),
+                );
+            server.plugin_manager.fire_blocking(&server, launch_event);
+        }
         Self { thrown }
     }
 }
@@ -84,6 +92,22 @@ impl EntityBase for EnderPearlEntity {
     fn on_hit(&self, hit: ProjectileHit) {
         let entity = self.get_entity();
         let world = entity.world.load();
+
+        if let Some(server) = world.server.upgrade() {
+            let hit_entity = match &hit {
+                ProjectileHit::Block { .. } => None,
+                ProjectileHit::Entity {
+                    entity: target, ..
+                } => Some(target.get_entity().entity_id),
+            };
+            let hit_event =
+                crate::plugin::api::events::entity::projectile_hit::ProjectileHitEvent::new(
+                    entity.entity_id,
+                    hit.hit_pos(),
+                    hit_entity,
+                );
+            server.plugin_manager.fire_blocking(&server, hit_event);
+        }
 
         let attacker = self.get_owner_entity();
 
