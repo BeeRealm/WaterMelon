@@ -7806,12 +7806,17 @@ impl Player {
         }
 
         item_stack.decrement(drop_amount);
+        if item_stack.item_count == 0 {
+            item_stack.clear();
+        }
         let updated_stack = item_stack.clone();
         self.inventory().set_held_item(updated_stack.clone());
 
         self.throw_item(dropped_stack);
 
-        let inv: Arc<dyn Inventory> = self.inventory.clone();
+        // Do NOT call `set_received_stack` here: pre-1.15/1.8.9 clients do not predictively
+        // decrement the held slot on `DROP_ITEM`/`DROP_ALL_ITEMS`, so marking the slot as
+        // already received suppresses `CSetContainerSlot` and leaves a consumable ghost item.
         let screen_binding = self
             .current_screen_handler
             .lock()
@@ -7819,11 +7824,7 @@ impl Player {
         let mut screen_handler = screen_binding
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let selected_slot = self.inventory.get_selected_slot();
-        if let Some(slot_index) = screen_handler.get_slot_index(&inv, selected_slot as usize) {
-            screen_handler.set_received_stack(slot_index, updated_stack);
-            screen_handler.send_content_updates();
-        }
+        screen_handler.send_content_updates();
     }
 
     pub fn swap_item(&self) {
