@@ -372,6 +372,7 @@ impl SkyLightPropagator {
                                 },
                             );
                         });
+                        c.section.mark_content_changed();
                         drop(light_engine);
                         if !c.is_dirty() {
                             c.mark_dirty(true);

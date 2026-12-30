@@ -223,6 +223,9 @@ impl ChunkEntityData {
 /// A chunk can be:
 /// - Subchunks: 24 separate subchunks are stored.
 pub struct ChunkSections {
+    /// Changes after a live block, heightmap or light edit, even on an already dirty chunk.
+    pub revision: AtomicU64,
+    biome_revision: AtomicU64,
     pub count: usize,
     pub block_sections: RwLock<Box<[BlockPalette]>>,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
@@ -311,6 +314,27 @@ pub fn iter_random_tick_sections(bits: RandomTickMaskBits) -> impl Iterator<Item
 }
 
 impl ChunkSections {
+    // Neighbouring chunk packets also sample these biomes. Distinguish a replaced
+    // chunk from its predecessor without retaining eight extra chunk references.
+    fn next_biome_revision() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    #[must_use]
+    pub fn biome_revision(&self) -> u64 {
+        self.biome_revision.load(Ordering::Acquire)
+    }
+
+    pub fn mark_biomes_changed(&self) {
+        self.biome_revision
+            .store(Self::next_biome_revision(), Ordering::Release);
+    }
+
+    pub(crate) fn mark_content_changed(&self) {
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+
     #[cfg(test)]
     #[must_use]
     pub fn dump_blocks(&self) -> Vec<BlockStateId> {
@@ -570,6 +594,8 @@ impl ChunkSections {
         let biome_sections = vec![BiomePalette::default(); num_sections].into_boxed_slice();
 
         Self {
+            revision: AtomicU64::new(0),
+            biome_revision: AtomicU64::new(Self::next_biome_revision()),
             count: num_sections,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
@@ -595,6 +621,8 @@ impl ChunkSections {
             Self::build_random_tick_sections_cache(&block_sections);
 
         Self {
+            revision: AtomicU64::new(0),
+            biome_revision: AtomicU64::new(Self::next_biome_revision()),
             count,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
@@ -778,6 +806,7 @@ impl ChunkSections {
             if replaced_block_state_id == block_state_id {
                 return Some(replaced_block_state_id);
             }
+            self.mark_content_changed();
 
             if (has_random_ticks(block_state_id) || has_random_ticking_fluid(block_state_id))
                 && random_tick_sections_guard.is_none()
@@ -838,8 +867,9 @@ impl ChunkSections {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_mut(section_index)
+            && section.set(relative_x, relative_y, relative_z, biome_id) != biome_id
         {
-            section.set(relative_x, relative_y, relative_z, biome_id);
+            self.mark_biomes_changed();
         }
     }
 
@@ -947,6 +977,7 @@ impl ChunkData {
         if old != block_state_id {
             let state = BlockState::from_id(block_state_id);
             self.update_heightmap(relative_x, relative_y, relative_z, state);
+            self.section.mark_content_changed();
         }
         Some(old)
     }
@@ -1033,6 +1064,7 @@ impl ChunkData {
         }
 
         if modified {
+            self.section.mark_content_changed();
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         }
 
@@ -1045,6 +1077,7 @@ impl ChunkData {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.scan_heightmap_columns(&mut heightmap, changed_columns);
+            self.section.mark_content_changed();
         }
 
         results

@@ -4,6 +4,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::num::NonZero;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use tracing::warn;
 
@@ -127,16 +128,57 @@ pub struct EncodedChunk {
     pub position: Vector2<i32>,
     pub payload: Bytes,
     pub chunk_ref: Weak<ChunkData>,
+    section_revision: u64,
+    block_entity_revision: u64,
+    biome_revisions: [u64; 9],
 }
 
 impl EncodedChunk {
-    #[must_use]
-    pub fn is_fresh_for(&self, candidate: &PreparedChunk) -> bool {
-        let Some(held) = self.chunk_ref.upgrade() else {
-            return false;
-        };
+    // The biome resolver samples one quart into the eight surrounding chunks.
+    // Zero denotes a missing neighbour, for which the resolver uses our own edge.
+    fn biome_revisions(batch: &PreparedBatch, chunk: &ChunkData) -> [u64; 9] {
+        std::array::from_fn(|index| {
+            let dx = index as i32 % 3 - 1;
+            let dz = index as i32 / 3 - 1;
+            if dx == 0 && dz == 0 {
+                return chunk.section.biome_revision();
+            }
+            batch
+                .loaded_chunks
+                .get(&Vector2::new(chunk.x + dx, chunk.z + dz))
+                .map_or(0, |other| other.section.biome_revision())
+        })
+    }
 
-        self.position == candidate.position && Arc::ptr_eq(&held, &candidate.chunk)
+    fn is_fresh_for(&self, batch: &PreparedBatch, chunk: &SyncChunk) -> bool {
+        std::ptr::eq(self.chunk_ref.as_ptr(), Arc::as_ptr(chunk))
+            && self.section_revision == chunk.section.revision.load(Ordering::Acquire)
+            && self.block_entity_revision
+                == chunk.block_entity_snapshot_revision.load(Ordering::Acquire)
+            && self.biome_revisions == Self::biome_revisions(batch, chunk)
+    }
+
+    fn encode(batch: &PreparedBatch, candidate: &PreparedChunk) -> Option<Self> {
+        let chunk = &candidate.chunk;
+        // Sample before reading any data. An edit racing the encode then invalidates
+        // the result even if it finishes before the cache insertion.
+        let section_revision = chunk.section.revision.load(Ordering::Acquire);
+        let block_entity_revision = chunk.block_entity_snapshot_revision.load(Ordering::Acquire);
+        let biome_revisions = Self::biome_revisions(batch, chunk);
+        let mut chunk_buf = Vec::with_capacity(32 * 1024);
+        let biomes =
+            CachedChunkBiomeResolver::new(chunk, &batch.loaded_chunks, batch.biome_zoom_seed)
+                .fill_sections();
+        let packet = CChunkData::new(chunk, &biomes, batch.has_skylight);
+        JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
+        Some(Self {
+            position: candidate.position,
+            payload: Bytes::from(chunk_buf),
+            chunk_ref: Arc::downgrade(chunk),
+            section_revision,
+            block_entity_revision,
+            biome_revisions,
+        })
     }
 }
 
@@ -519,27 +561,12 @@ impl ChunkSender {
             .map(|candidate| {
                 let pos = candidate.position;
                 if let Some(cached) = cached_map.get(&pos)
-                    && cached.is_fresh_for(candidate)
+                    && cached.is_fresh_for(batch, &candidate.chunk)
                 {
                     return Some(cached.clone());
                 }
 
-                let chunk = &candidate.chunk;
-                let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                let biomes = CachedChunkBiomeResolver::new(
-                    chunk,
-                    &batch.loaded_chunks,
-                    batch.biome_zoom_seed,
-                )
-                .fill_sections();
-                let packet = CChunkData::new(chunk, &biomes, batch.has_skylight);
-                JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
-
-                Some(EncodedChunk {
-                    position: pos,
-                    payload: Bytes::from(chunk_buf),
-                    chunk_ref: Arc::downgrade(chunk),
-                })
+                EncodedChunk::encode(batch, candidate)
             })
             .collect();
 
@@ -562,28 +589,13 @@ impl ChunkSender {
             .par_iter()
             .filter_map(|candidate| {
                 let pos = candidate.position;
-                if let Some(cached) = cache.get(&pos)
-                    && cached.is_fresh_for(candidate)
+                if let Some(cached) = cache.get(&pos).map(|entry| entry.value().clone())
+                    && cached.is_fresh_for(batch, &candidate.chunk)
                 {
-                    return Some(cached.value().clone());
+                    return Some(cached);
                 }
 
-                let chunk = &candidate.chunk;
-                let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                let biomes = CachedChunkBiomeResolver::new(
-                    chunk,
-                    &batch.loaded_chunks,
-                    batch.biome_zoom_seed,
-                )
-                .fill_sections();
-                let packet = CChunkData::new(chunk, &biomes, batch.has_skylight);
-                JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
-
-                let encoded = EncodedChunk {
-                    position: pos,
-                    payload: Bytes::from(chunk_buf),
-                    chunk_ref: Arc::downgrade(chunk),
-                };
+                let encoded = EncodedChunk::encode(batch, candidate)?;
                 cache.insert(pos, encoded.clone());
                 Some(encoded)
             })
@@ -636,7 +648,15 @@ impl ChunkSender {
         };
 
         for chunk in encoded_chunks {
-            if !self.pending_chunks.remove(&chunk.position) {
+            // An edit or replacement during encoding is retryable, not an encode failure.
+            // Release the map guard before checking neighbours in the same map.
+            let current = batch
+                .loaded_chunks
+                .get(&chunk.position)
+                .map(|entry| entry.value().clone());
+            if !current.is_some_and(|current| chunk.is_fresh_for(batch, &current))
+                || !self.pending_chunks.remove(&chunk.position)
+            {
                 continue;
             }
 
@@ -770,6 +790,65 @@ impl Default for ChunkSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_tick_chunk_edits_invalidate_shared_encoding() {
+        let batch = batch_for(Vector2::new(1, -1), 0);
+        let chunk = &batch.chunks[0].chunk;
+        let cache = DashMap::new();
+        let encode = || {
+            ChunkSender::encode_batch_shared(&batch, &cache)[0]
+                .payload
+                .clone()
+        };
+        let empty = encode();
+        chunk.set_block_absolute_y(1, 0, 1, pumpkin_data::Block::STONE.default_state.id);
+        let edited = encode();
+        assert!(empty != edited, "cached packet still contains air");
+        chunk
+            .section
+            .set_relative_biome(0, 0, 0, pumpkin_data::biome::Biome::DESERT.id);
+        let biome = encode();
+        assert!(
+            edited != biome,
+            "cached packet still contains the old biome"
+        );
+        chunk.set_blocks_batch([(1, 0, 1, pumpkin_data::Block::AIR.default_state.id)]);
+        assert!(
+            biome != encode(),
+            "batch edit did not invalidate the packet"
+        );
+    }
+
+    #[test]
+    fn edits_during_encoding_leave_chunks_pending_for_retry() {
+        let pos = Vector2::new(1, -1);
+        let batch = batch_for(pos, 0);
+        let chunk = &batch.chunks[0].chunk;
+        batch.loaded_chunks.insert(pos, chunk.clone());
+        let neighbor = ChunkData::empty_sync(2, -1);
+        batch
+            .loaded_chunks
+            .insert(Vector2::new(2, -1), neighbor.clone());
+        let cache = DashMap::new();
+        let mut sender = ChunkSender::new();
+        sender.enqueue_chunk(pos);
+        let client = ClientPlatform::simulated_player(false);
+        let encoded = ChunkSender::encode_batch_shared(&batch, &cache);
+        neighbor
+            .section
+            .set_relative_biome(0, 0, 0, pumpkin_data::biome::Biome::DESERT.id);
+        assert!(
+            sender
+                .commit_batch(&batch, &encoded, &client, 0)
+                .sent
+                .is_empty()
+        );
+        assert!(sender.pending_chunks.contains(&pos));
+        assert!(sender.encode_failures.is_empty());
+        let fresh = ChunkSender::encode_batch_shared(&batch, &cache);
+        assert_eq!(sender.commit_batch(&batch, &fresh, &client, 0).sent, [pos]);
+    }
 
     #[test]
     fn bedrock_batch_moves_pending_chunks_to_sent() {
