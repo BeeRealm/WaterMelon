@@ -4046,6 +4046,7 @@ impl LivingEntity {
                 weapon
                     .get_item()
                     .has_tag(&tag::Item::MINECRAFT_KNOCKS_BACK_PLAYERS_EVEN_WITH_ZERO_DAMAGE)
+                    || weapon.get_item().id == pumpkin_data::item::Item::EGG.id
             });
             if !knocks_back
                 || blocks_attacks.resolve_blocked_damage(damage_type, 1.0, angle_rad) <= 0.0

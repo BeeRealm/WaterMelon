@@ -6912,7 +6912,7 @@ impl Player {
             && !crate::entity::living::source_weapon_item(source).is_some_and(|weapon| {
                 weapon.get_item().has_tag(
                     &pumpkin_data::tag::Item::MINECRAFT_KNOCKS_BACK_PLAYERS_EVEN_WITH_ZERO_DAMAGE,
-                )
+                ) || weapon.get_item().id == pumpkin_data::item::Item::EGG.id
             })
         {
             return false;

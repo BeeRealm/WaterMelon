@@ -351,6 +351,9 @@ impl Server {
             advanced_config.advancement.save_advancements,
         ));
         let white_list = AtomicBool::new(basic_config.white_list);
+        pumpkin_protocol::codec::item_stack_seralizer::set_sword_blocking_wire(
+            advanced_config.pvp.sword_blocking,
+        );
 
         let tick_rate_manager = Arc::new(ServerTickRateManager::new(basic_config.tps));
 

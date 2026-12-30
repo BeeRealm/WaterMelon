@@ -3,15 +3,35 @@ use crate::codec::data_component::{DataComponentCodec, deserialize, serialize};
 use crate::ser::{NetworkReadExt, NetworkWriteExt, ReadingError, WritingError};
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
-    CustomDataImpl, CustomNameImpl, DataComponentImpl, ItemNameImpl,
+    BlocksAttacksImpl, CustomDataImpl, CustomNameImpl, DataComponentImpl, ItemNameImpl,
 };
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::tag::{Item as ItemTag, Taggable};
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::version::JavaMinecraftVersion;
 use std::borrow::Cow;
 use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static SWORD_BLOCKING_WIRE: AtomicBool = AtomicBool::new(false);
+
+/// Controls whether sword stacks carry `minecraft:blocks_attacks` on the wire
+/// for Java 1.21.5+ / 26.x clients so right-click blocking renders natively.
+pub fn set_sword_blocking_wire(enabled: bool) {
+    SWORD_BLOCKING_WIRE.store(enabled, Ordering::Relaxed);
+}
+
+fn should_inject_sword_blocking(stack: &ItemStack, version: JavaMinecraftVersion) -> bool {
+    version >= JavaMinecraftVersion::V_1_21_5
+        && SWORD_BLOCKING_WIRE.load(Ordering::Relaxed)
+        && stack.item.has_tag(&ItemTag::MINECRAFT_SWORDS)
+        && !stack
+            .patch
+            .iter()
+            .any(|(id, _)| *id == DataComponent::BlocksAttacks)
+}
 
 #[derive(Clone)]
 pub struct ItemStackSerializer<'a>(pub Cow<'a, ItemStack>);
@@ -57,7 +77,11 @@ fn serialize_item_stack_with_id(
         if stack.is_empty() {
             write.put_var_int(&VarInt(0))
         } else {
-            let (to_add, to_remove) = item_component_counts(stack)?;
+            let inject_block = should_inject_sword_blocking(stack, version);
+            let (mut to_add, to_remove) = item_component_counts(stack)?;
+            if inject_block {
+                to_add = VarInt(to_add.0 + 1);
+            }
             write.put_var_int(&VarInt::from(stack.item_count))?;
             write.put_var_int(&VarInt::from(item_id))?;
             write.put_var_int(&to_add)?;
@@ -68,6 +92,14 @@ fn serialize_item_stack_with_id(
                     write.put_var_int(&VarInt(i32::from(id.to_id())))?;
                     serialize(*id, data.as_ref(), write)?;
                 }
+            }
+            if inject_block {
+                write.put_var_int(&VarInt(i32::from(DataComponent::BlocksAttacks.to_id())))?;
+                serialize(
+                    DataComponent::BlocksAttacks,
+                    &BlocksAttacksImpl::SWORD_BLOCKING,
+                    write,
+                )?;
             }
 
             for (id, data) in &stack.patch {
@@ -122,7 +154,11 @@ fn serialize_length_prefixed_item_stack_with_id(
         if stack.is_empty() {
             write.put_var_int(&VarInt(0))
         } else {
-            let (to_add, to_remove) = item_component_counts(stack)?;
+            let inject_block = should_inject_sword_blocking(stack, version);
+            let (mut to_add, to_remove) = item_component_counts(stack)?;
+            if inject_block {
+                to_add = VarInt(to_add.0 + 1);
+            }
             write.put_var_int(&VarInt::from(stack.item_count))?;
             write.put_var_int(&VarInt::from(item_id))?;
             write.put_var_int(&to_add)?;
@@ -136,6 +172,17 @@ fn serialize_length_prefixed_item_stack_with_id(
                     write.put_var_int(&VarInt::from(comp_buf.len() as i32))?;
                     write.write_slice(&comp_buf)?;
                 }
+            }
+            if inject_block {
+                write.put_var_int(&VarInt(i32::from(DataComponent::BlocksAttacks.to_id())))?;
+                let mut comp_buf = Vec::new();
+                serialize(
+                    DataComponent::BlocksAttacks,
+                    &BlocksAttacksImpl::SWORD_BLOCKING,
+                    &mut comp_buf,
+                )?;
+                write.put_var_int(&VarInt::from(comp_buf.len() as i32))?;
+                write.write_slice(&comp_buf)?;
             }
 
             for (id, data) in &stack.patch {
