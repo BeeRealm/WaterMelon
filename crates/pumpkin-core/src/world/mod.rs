@@ -3971,6 +3971,34 @@ impl World {
                 player.inventory.held_item(),
             )]);
 
+        // On Java (especially 1.8 / ViaRewind), CRespawn wipes all client-side loaded chunks.
+        // Reset the chunk sender and re-enqueue the currently watched chunks so overlapping
+        // chunks (and all chunks when respawning in the same chunk) are resent after CRespawn.
+        if target_world.uuid == self.uuid
+            && let ClientPlatform::Java(client) = player.client.as_ref()
+        {
+            player.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
+            let watched_center = {
+                let mut sender = player
+                    .chunk_sender
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                sender.reset();
+                let watched = player.watched_section.load();
+                for pos in watched.all_chunks_within() {
+                    sender.enqueue_chunk(pos);
+                }
+                watched.center
+            };
+            let new_center = player.get_entity().chunk_pos.load();
+            if watched_center == new_center {
+                client.try_send_packet(&pumpkin_protocol::java::client::play::CCenterChunk {
+                    chunk_x: new_center.x.into(),
+                    chunk_z: new_center.y.into(),
+                });
+            }
+        }
+
         // Load chunks and send world info FIRST (before teleport packet)
         target_world.send_world_info(player);
         if !target_world.send_center_chunk(player).await {
