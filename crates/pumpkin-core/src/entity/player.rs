@@ -29,7 +29,6 @@ use crossbeam::queue::SegQueue;
 type PendingKills = SegQueue<advancement::trigger::AdvancementTrigger>;
 use pumpkin_config::knockback::KnockbackProfile;
 use pumpkin_data::dimension::Dimension;
-use pumpkin_inventory::Inventory;
 use pumpkin_inventory::player::ender_chest_inventory::EnderChestInventory;
 use pumpkin_protocol::RawPacket;
 use pumpkin_protocol::bedrock::client::play_status::CPlayStatus;
@@ -6734,20 +6733,26 @@ impl Player {
             return false;
         }
 
-        let uses_main_hand = *self
-            .living_entity
-            .active_hand
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            == Some(Hand::Right);
-        if slot != previous_slot && uses_main_hand {
-            self.living_entity.clear_active_hand();
+        if slot != previous_slot {
+            self.stop_main_hand_use();
         }
 
         self.inventory.set_selected_slot(slot);
         self.living_entity
             .send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, self.inventory.held_item())]);
         true
+    }
+
+    fn stop_main_hand_use(&self) {
+        let uses_main_hand = *self
+            .living_entity
+            .active_hand
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            == Some(Hand::Right);
+        if uses_main_hand {
+            self.living_entity.clear_active_hand();
+        }
     }
 
     /// Checks whether sending a chat message or command constitutes spam.
@@ -7781,6 +7786,7 @@ impl Player {
     }
 
     pub fn drop_held_item(&self, drop_stack: bool) {
+        let selected_slot = self.inventory.get_selected_slot();
         let mut item_stack = self.inventory().held_item();
 
         if item_stack.is_empty() {
@@ -7800,31 +7806,29 @@ impl Player {
                     dropped_stack.item_count,
                 );
             event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
+            // A drop listener can cancel, change the selected slot, or replace the held stack.
+            if event.cancelled
+                || self.inventory.get_selected_slot() != selected_slot
+                || !self.inventory.held_item().are_equal(&item_stack)
+            {
                 return;
             }
         }
 
         item_stack.decrement(drop_amount);
-        if item_stack.item_count == 0 {
-            item_stack.clear();
+        if item_stack.is_empty() {
+            self.inventory.set_held_item(ItemStack::EMPTY.clone());
+            self.stop_main_hand_use();
+        } else {
+            self.inventory.set_held_item(item_stack);
         }
-        let updated_stack = item_stack.clone();
-        self.inventory().set_held_item(updated_stack.clone());
 
         self.throw_item(dropped_stack);
 
         // Do NOT call `set_received_stack` here: pre-1.15/1.8.9 clients do not predictively
         // decrement the held slot on `DROP_ITEM`/`DROP_ALL_ITEMS`, so marking the slot as
         // already received suppresses `CSetContainerSlot` and leaves a consumable ghost item.
-        let screen_binding = self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut screen_handler = screen_binding
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        screen_handler.send_content_updates();
+        self.sync_inventory_to_client();
     }
 
     pub fn swap_item(&self) {
@@ -7843,7 +7847,7 @@ impl Player {
             (EquipmentSlot::OFF_HAND, off_hand_item),
         ];
         self.living_entity.send_equipment_changes(equipment);
-        // todo this.player.stopUsingItem();
+        self.living_entity.clear_active_hand();
     }
 
     #[must_use]

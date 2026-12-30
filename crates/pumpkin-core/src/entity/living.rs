@@ -1376,6 +1376,9 @@ impl LivingEntity {
     }
 
     pub fn set_active_hand(&self, hand: Hand, stack: ItemStack, duration: i32) {
+        if stack.is_empty() {
+            return;
+        }
         let is_blocking = stack.get_data_component::<BlocksAttacksImpl>().is_some()
             || (self.sword_blocking_enabled() && stack.item.has_tag(&tag::Item::MINECRAFT_SWORDS));
         self.cause_use_vibration(
@@ -5500,9 +5503,18 @@ impl EntityBase for LivingEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             if let Some(item) = item_in_use.as_ref() {
-                server
-                    .item_registry
-                    .on_use_tick(item, caller, remaining_use_ticks);
+                // `item_in_use` is a snapshot. A drop, swap, menu click, or plugin mutation
+                // can remove or replace the active stack without sending a release packet.
+                if let Some(player) = caller.get_player()
+                    && item.get_data_component::<ConsumableImpl>().is_some()
+                    && self.matching_use_hand(player, item).is_none()
+                {
+                    self.clear_active_hand();
+                } else {
+                    server
+                        .item_registry
+                        .on_use_tick(item, caller, remaining_use_ticks);
+                }
             }
         }
 
@@ -5536,44 +5548,10 @@ impl EntityBase for LivingEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             if let Some(item) = item_in_use.as_ref() {
-                let hand = self
-                    .active_hand
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .unwrap_or(Hand::Right);
-                self.consume_food_and_effects(caller, item);
-
                 if let Some(player) = caller.get_player() {
-                    player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
-                            item_id: format!("minecraft:{}", item.item.registry_key),
-                        },
-                    );
-
-                    // Vanilla `ItemStack.finishUsingItem`: consume one, then apply `use_remainder`.
-                    let finish_using = |stack: ItemStack| {
-                        Self::apply_use_remainder(
-                            item,
-                            stack,
-                            player.gamemode.load() == GameMode::Creative,
-                            |mut extra| {
-                                if !player.inventory.insert_stack_anywhere(&mut extra)
-                                    && !extra.is_empty()
-                                {
-                                    player.drop_item(extra);
-                                }
-                            },
-                        )
-                    };
-
-                    // A consume callback can replace the active stack.
-                    let current = player.inventory.get_stack_in_hand(hand);
-                    if current.are_items_and_components_equal(item) {
-                        player
-                            .inventory
-                            .set_stack_in_hand(hand, finish_using(current));
-                    }
-                    player.apply_use_cooldown(item);
+                    self.finish_player_item_use(player, item);
+                } else {
+                    self.consume_food_and_effects(caller, item);
                 }
 
                 self.clear_active_hand();
@@ -5678,6 +5656,51 @@ impl LivingEntity {
         let efficiency = self.get_attribute_value(&Attributes::MOVEMENT_EFFICIENCY) as f32;
         let super_factor = self.entity.get_block_speed_factor();
         super_factor + efficiency * (1.0 - super_factor)
+    }
+
+    fn matching_use_hand(&self, player: &super::player::Player, item: &ItemStack) -> Option<Hand> {
+        let hand = (*self
+            .active_hand
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
+        let current = player.inventory.get_stack_in_hand(hand);
+        (!current.is_empty() && current.are_items_and_components_equal(item)).then_some(hand)
+    }
+
+    fn finish_player_item_use(&self, player: &super::player::Player, item: &ItemStack) {
+        let Some(hand) = self.matching_use_hand(player, item) else {
+            return;
+        };
+        player.trigger_advancement(
+            crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
+                item_id: format!("minecraft:{}", item.item.registry_key),
+            },
+        );
+        // Advancement callbacks can mutate or replace the stack in the active hand.
+        if self.matching_use_hand(player, item) != Some(hand) {
+            return;
+        }
+        self.consume_food_and_effects(player, item);
+        let current = player.inventory.get_stack_in_hand(hand);
+        if current.is_empty() || !current.are_items_and_components_equal(item) {
+            return;
+        }
+        let mut result = Self::apply_use_remainder(
+            item,
+            current,
+            player.gamemode.load() == GameMode::Creative,
+            |mut extra| {
+                if !player.inventory.insert_stack_anywhere(&mut extra) && !extra.is_empty() {
+                    player.drop_item(extra);
+                }
+            },
+        );
+        if result.is_empty() {
+            result.clear();
+        }
+        player.inventory.set_stack_in_hand(hand, result);
+        player.sync_inventory_to_client();
+        player.apply_use_cooldown(item);
     }
 
     pub(crate) fn consume_food_and_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {

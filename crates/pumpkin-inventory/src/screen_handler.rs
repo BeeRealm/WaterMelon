@@ -441,12 +441,10 @@ pub trait ScreenHandler: Send + Sync {
         let other_behaviour = other_binding.get_behaviour();
 
         for (i, other_slot) in other_behaviour.slots.iter().enumerate() {
-            let mut hash_map = HashMap::new();
-            hash_map.insert(other_slot.get_index(), i);
-            table.insert(
-                ComparableInventory(other_slot.get_inventory().clone()),
-                hash_map,
-            );
+            table
+                .entry(ComparableInventory(other_slot.get_inventory().clone()))
+                .or_default()
+                .insert(other_slot.get_index(), i);
         }
 
         for i in 0..self.get_behaviour().slots.len() {
