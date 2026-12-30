@@ -1079,6 +1079,29 @@ impl Hash for BlocksAttacksImpl {
 impl BlocksAttacksImpl {
     pub const DEFAULT_DAMAGE_REDUCTIONS: [DamageReduction; 1] = [DamageReduction::DEFAULT];
 
+    pub const SWORD_BLOCKING_REDUCTIONS: [DamageReduction; 1] = [DamageReduction {
+        horizontal_blocking_angle: 90.0,
+        damage_type: None,
+        base: 0.0,
+        factor: 0.5,
+    }];
+
+    /// Classic 1.8-style sword blocking preset (instant, 50% damage reduction,
+    /// no shield-disable cooldown, no durability drain, no shield sound).
+    pub const SWORD_BLOCKING: Self = Self {
+        block_delay_seconds: 0.0,
+        disable_cooldown_scale: 0.0,
+        damage_reductions: Cow::Borrowed(&Self::SWORD_BLOCKING_REDUCTIONS),
+        item_damage: ItemDamageFunction {
+            threshold: 0.0,
+            base: 0.0,
+            factor: 0.0,
+        },
+        bypassed_by: None,
+        block_sound: None,
+        disabled_sound: None,
+    };
+
     pub const DEFAULT: Self = Self {
         block_delay_seconds: 0.0,
         disable_cooldown_scale: 1.0,

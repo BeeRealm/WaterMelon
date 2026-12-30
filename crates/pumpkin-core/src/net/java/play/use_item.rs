@@ -227,7 +227,7 @@ impl JavaClient {
             )
         };
         let stack_for_use = item_in_hand.clone();
-        Self::prepare_hand_item_for_use(player, hand, &mut item_in_hand);
+        Self::prepare_hand_item_for_use(server, player, hand, &mut item_in_hand);
 
         send_cancellable_blocking! {{
             server;
@@ -240,7 +240,12 @@ impl JavaClient {
         }}
     }
 
-    fn prepare_hand_item_for_use(player: &Arc<Player>, hand: Hand, held: &mut ItemStack) {
+    fn prepare_hand_item_for_use(
+        server: &Arc<Server>,
+        player: &Arc<Player>,
+        hand: Hand,
+        held: &mut ItemStack,
+    ) {
         let inventory = player.inventory();
 
         let group = held
@@ -248,6 +253,19 @@ impl JavaClient {
             .and_then(|c| c.cooldown_group.clone())
             .unwrap_or_else(|| held.item.registry_key.to_string());
         if player.is_on_cooldown(&group) {
+            return;
+        }
+
+        let sword_blocking = server.advanced_config.pvp.sword_blocking
+            && pumpkin_data::tag::Taggable::has_tag(
+                held.item,
+                &pumpkin_data::tag::Item::MINECRAFT_SWORDS,
+            );
+        if sword_blocking {
+            let max_use = held.get_max_use_time().max(72_000);
+            player
+                .living_entity
+                .set_active_hand(hand, held.clone(), max_use);
             return;
         }
 

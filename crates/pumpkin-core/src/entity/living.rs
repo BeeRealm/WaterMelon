@@ -1366,8 +1366,18 @@ impl LivingEntity {
         }
     }
 
+    fn sword_blocking_enabled(&self) -> bool {
+        self.entity
+            .world
+            .load()
+            .server
+            .upgrade()
+            .is_some_and(|s| s.advanced_config.pvp.sword_blocking)
+    }
+
     pub fn set_active_hand(&self, hand: Hand, stack: ItemStack, duration: i32) {
-        let is_blocking = stack.get_data_component::<BlocksAttacksImpl>().is_some();
+        let is_blocking = stack.get_data_component::<BlocksAttacksImpl>().is_some()
+            || (self.sword_blocking_enabled() && stack.item.has_tag(&tag::Item::MINECRAFT_SWORDS));
         self.cause_use_vibration(
             &stack,
             pumpkin_data::game_event::GameEvent::ItemInteractStart,
@@ -1510,27 +1520,30 @@ impl LivingEntity {
             .item_in_use
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(item) = item_in_use.as_ref()
-            && let Some(blocks_attacks) = item.get_data_component::<BlocksAttacksImpl>()
-        {
-            let use_time = self.item_use_time.load(Ordering::Relaxed);
-            let required_time = if let Some(dyn_self) = self
-                .entity
-                .world
-                .load()
-                .get_entity_by_id(self.entity.entity_id)
-                && let Some(player) = dyn_self
-                    .cast_any()
-                    .downcast_ref::<crate::entity::player::Player>()
-                && matches!(
-                    player.client.as_ref(),
-                    crate::net::ClientPlatform::Bedrock(_)
-                ) {
-                0
-            } else {
-                blocks_attacks.block_delay_ticks()
-            };
-            return item.get_max_use_time() - use_time >= required_time;
+        if let Some(item) = item_in_use.as_ref() {
+            if let Some(blocks_attacks) = item.get_data_component::<BlocksAttacksImpl>() {
+                let use_time = self.item_use_time.load(Ordering::Relaxed);
+                let required_time = if let Some(dyn_self) = self
+                    .entity
+                    .world
+                    .load()
+                    .get_entity_by_id(self.entity.entity_id)
+                    && let Some(player) = dyn_self
+                        .cast_any()
+                        .downcast_ref::<crate::entity::player::Player>()
+                    && matches!(
+                        player.client.as_ref(),
+                        crate::net::ClientPlatform::Bedrock(_)
+                    ) {
+                    0
+                } else {
+                    blocks_attacks.block_delay_ticks()
+                };
+                return item.get_max_use_time() - use_time >= required_time;
+            }
+            if self.sword_blocking_enabled() && item.item.has_tag(&tag::Item::MINECRAFT_SWORDS) {
+                return true;
+            }
         }
         false
     }
@@ -3981,14 +3994,21 @@ impl LivingEntity {
             return None;
         }
 
+        let sword_blocking = self.sword_blocking_enabled();
         let blocks_attacks = {
             let item_in_use = self
                 .item_in_use
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            item_in_use
-                .as_ref()
-                .and_then(|stack| stack.get_data_component::<BlocksAttacksImpl>().cloned())
+            item_in_use.as_ref().and_then(|stack| {
+                stack
+                    .get_data_component::<BlocksAttacksImpl>()
+                    .cloned()
+                    .or_else(|| {
+                        (sword_blocking && stack.item.has_tag(&tag::Item::MINECRAFT_SWORDS))
+                            .then_some(BlocksAttacksImpl::SWORD_BLOCKING)
+                    })
+            })
         }?;
 
         if blocks_attacks

@@ -22,6 +22,9 @@ pub struct PVPConfig {
     /// Whether players swing their hand when attacking.
     #[toml(default = Self::default().swing)]
     pub swing: bool,
+    /// Whether holding right-click with a sword blocks incoming attacks (1.8-style).
+    #[toml(default = Self::default().sword_blocking)]
+    pub sword_blocking: bool,
 }
 
 impl Default for PVPConfig {
@@ -32,6 +35,7 @@ impl Default for PVPConfig {
             protect_creative: true,
             knockback: true,
             swing: true,
+            sword_blocking: false,
         }
     }
 }
