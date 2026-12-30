@@ -3948,12 +3948,18 @@ impl World {
 
         // TODO: difficulty, exp bar, status effect
 
-        // Registered after positioning; a same-dimension respawn keeps its client entities.
+        // Registered after positioning; 1.8 / ViaRewind drops all client entities on
+        // CRespawn even within the same dimension, so re-pair Java viewers too.
         if target_world.uuid == self.uuid {
             // Clients never remove a dead entity themselves, so viewers would keep the corpse.
             target_world
                 .entity_tracker
                 .respawn_entity(&(player.clone() as Arc<dyn EntityBase>), &target_world);
+            if matches!(player.client.as_ref(), ClientPlatform::Java(_)) {
+                target_world
+                    .entity_tracker
+                    .repair_respawned_player(player, &target_world);
+            }
         } else {
             target_world.add_arriving_player(player);
             target_world
