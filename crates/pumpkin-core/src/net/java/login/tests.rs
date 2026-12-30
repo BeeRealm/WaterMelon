@@ -16,6 +16,65 @@ use crate::{data::VanillaData, net::PacketRateLimiter};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[test]
+fn proxied_game_tests_keep_registry_ids_without_sending_clock_time() -> TestResult {
+    use crate::{data::datapack::DatapackManager, server::RecipeManager};
+    use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperJava, tag::NbtTag};
+    use std::io::Cursor;
+
+    let folder = tempfile::tempdir()?;
+    let manager = DatapackManager::new();
+    manager.load_all(folder.path(), &[], &RecipeManager::new());
+    let original = manager.get_all_synced_registries();
+    let mut synced = original.clone();
+    known_packs::adapt_test_clocks(&mut synced);
+    let mut changed = Vec::new();
+    for (before, after) in original.iter().zip(&synced) {
+        assert_eq!(before.registry_id, after.registry_id);
+        assert_eq!(before.registry_entries.len(), after.registry_entries.len());
+        for (source, sent) in before.registry_entries.iter().zip(&after.registry_entries) {
+            assert_eq!(source.entry_id, sent.entry_id);
+            if source == sent {
+                continue;
+            }
+            changed.push(sent.entry_id.as_str());
+            let data = sent.data.as_deref().ok_or("missing GameTest data")?;
+            let mut cursor = Cursor::new(data);
+            let root = Nbt::read_unnamed(&mut NbtReadHelperJava::new(&mut cursor))?.root_tag;
+            let env = if after.registry_id == "minecraft:test_instance" {
+                assert!(root.get_string("structure").is_some());
+                root.get_compound("environment")
+                    .ok_or("missing inline environment")?
+            } else {
+                assert_eq!(after.registry_id, "minecraft:test_environment");
+                &root
+            };
+            let types: Vec<_> = env
+                .get_list("definitions")
+                .ok_or("missing definitions")?
+                .iter()
+                .filter_map(NbtTag::extract_compound)
+                .filter_map(|def| def.get_string("type"))
+                .collect();
+            assert!(!types.contains(&"minecraft:clock_time"));
+            assert!(types.contains(&"minecraft:weather"));
+            assert!(types.contains(&"minecraft:game_rules"));
+        }
+    }
+    for id in [
+        "pumpkin:environment_with_function",
+        "pumpkin:inline_environment",
+        "pumpkin:sleep_skips_daytime_thunderstorm",
+        "pumpkin:sleeper_wakes_at_daytime",
+    ] {
+        assert!(
+            changed.contains(&id),
+            "missing compatibility change for {id}"
+        );
+    }
+    Ok(())
+}
+
 const SECRET: [u8; 16] = [7; 16];
 
 /// An offline server that still encrypts, so no session server is involved.
