@@ -97,26 +97,14 @@ use pumpkin_util::version::BedrockMinecraftVersion;
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, level::SyncChunk};
 pub use versions::BedrockVersions;
 
-tokio::task_local! {
-    static PACKET_WRITER: u64;
-}
-
-/// Identifies the Bedrock writer awaiting the current packet callback.
-#[must_use]
-pub fn current_packet_writer() -> Option<u64> {
-    PACKET_WRITER.try_with(|writer| *writer).ok()
-}
-
-/// Restores the writer identity when a Wasm packet callback calls back into the server.
-pub async fn scope_packet_writer<T>(writer: u64, operation: impl Future<Output = T>) -> T {
-    PACKET_WRITER.scope(writer, operation).await
-}
+pub use super::{current_packet_writer, scope_packet_writer};
 
 pub struct OutgoingPacket {
     pub data: Bytes,
     pub target_sub_client: SubClient,
     pub sender_client_id: u64,
     pub completion: Option<oneshot::Sender<()>>,
+    writer_wait: Option<super::WriterWait>,
     scoreboard_recipient: Option<std::sync::Weak<BedrockClient>>,
 }
 
@@ -127,6 +115,7 @@ impl OutgoingPacket {
             target_sub_client,
             sender_client_id,
             completion: None,
+            writer_wait: None,
             scoreboard_recipient: None,
         }
     }
@@ -142,6 +131,7 @@ impl OutgoingPacket {
             target_sub_client,
             sender_client_id,
             completion: Some(completion),
+            writer_wait: None,
             scoreboard_recipient: None,
         }
     }
@@ -488,6 +478,7 @@ impl BedrockClient {
                     }
                     decrement_pending_bytes(&client.pending_bytes, packet_len);
                     if let Some(completion) = packet.completion {
+                        drop(packet.writer_wait);
                         let _ = completion.send(());
                     }
                 }
@@ -697,7 +688,11 @@ impl BedrockClient {
     }
 
     fn is_in_writer_callback(&self) -> bool {
-        current_packet_writer() == Some(self.writer_id)
+        current_packet_writer().is_some()
+            && super::cannot_wait_for_writer(
+                self.writer_id,
+                self.writer_callback.try_lock().is_err(),
+            )
     }
 
     /// Queues the chunks and reports which were sent and why the others were not.
@@ -1309,11 +1304,15 @@ impl BedrockClient {
             return;
         };
         let (tx, rx) = oneshot::channel();
-        if self.queue_outgoing(
-            OutgoingPacket::priority(last_packet, self.sub_client_id, self.id, tx),
-            last_len,
-        ) && !self.is_in_writer_callback()
-        {
+        let reentrant = self.is_in_writer_callback();
+        let wait = if reentrant {
+            None
+        } else {
+            super::WriterWait::begin(self.writer_id)
+        };
+        let mut packet = OutgoingPacket::priority(last_packet, self.sub_client_id, self.id, tx);
+        packet.writer_wait = wait.clone();
+        if self.queue_outgoing(packet, last_len) && !reentrant {
             let _ = rx.await;
         }
     }

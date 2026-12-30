@@ -514,6 +514,68 @@ async fn shutdown_waits_for_in_flight_guest_call_and_rejects_new_work() {
 }
 
 #[tokio::test]
+async fn awaited_writer_joins_the_import_even_when_already_queued() -> wasmtime::Result<()> {
+    let policy = LegacySyncReentry::new();
+    let editor = legacy_store(test_store(), &policy).await;
+    let listener = legacy_store(test_store(), &policy).await;
+    let handle = editor.handle();
+    let callback = move |id| {
+        let listener = listener.clone();
+        let (queued, started) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let call = listener.call_guest_from_packet_writer(Some(id), move |mut guest| {
+                Box::pin(async move {
+                    guest
+                        .call_native_concurrent(move || {
+                            assert_eq!(super::current_packet_writer(), Some(id));
+                            Ok(ReentryContext::current().expect("packet callback"))
+                        })
+                        .await
+                })
+            });
+            tokio::pin!(call);
+            assert!((&mut call).now_or_never().is_none());
+            let _ = queued.send(());
+            call.await
+        });
+        (started, task)
+    };
+    let edit = editor.call_guest(move |_| {
+        Box::pin(async move {
+            handle
+                .in_active_context(async move {
+                    let import = ReentryContext::current().expect("edit import");
+                    let (queued, other) = callback(8);
+                    queued.await.expect("other writer polled admission");
+                    let (queued, first) = callback(7);
+                    queued.await.expect("first writer polled admission");
+                    let wait = super::begin_packet_writer_wait(7);
+                    let (queued, second) = callback(7);
+                    queued.await.expect("second writer polled admission");
+                    for result in [first.await, second.await] {
+                        let context = result.expect("writer task")?;
+                        assert_eq!(context.chain_id, import.chain_id);
+                        assert_eq!(context.depth, import.depth);
+                    }
+                    drop(wait);
+                    let (queued, later) = callback(7);
+                    queued.await.expect("later writer polled admission");
+                    assert!(!other.is_finished() && !later.is_finished());
+                    Ok([other, later])
+                })
+                .await?
+        })
+    });
+    let independent = timeout(Duration::from_secs(2), edit)
+        .await
+        .expect("writer blocked by its caller")?;
+    for task in independent {
+        assert_eq!(task.await.expect("independent writer")?.depth, 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn packet_writer_context_reaches_wasm_host_import() -> wasmtime::Result<()> {
     let engine = test_engine();
     let component = Component::new(&engine, host_call_component(true))?;

@@ -43,6 +43,74 @@ pub mod management;
 mod proxy;
 pub mod query;
 
+type WriterWaitHook = fn(u64) -> Option<Box<dyn Send>>;
+
+tokio::task_local! {
+    static PACKET_WRITER: Option<u64>;
+    static WRITER_WAIT: WriterWaitHook;
+}
+
+/// Identifies the connection writer awaiting the current packet callback.
+#[must_use]
+pub fn current_packet_writer() -> Option<u64> {
+    PACKET_WRITER.try_with(|writer| *writer).ok().flatten()
+}
+
+pub fn scope_packet_writer<T>(
+    writer: u64,
+    operation: impl Future<Output = T>,
+) -> impl Future<Output = T> {
+    PACKET_WRITER.scope(Some(writer), operation)
+}
+
+/// Lets a plugin host lend its admission to a writer until a synchronous send finishes.
+pub fn scope_writer_waits<T>(
+    hook: WriterWaitHook,
+    writer: Option<u64>,
+    operation: impl Future<Output = T>,
+) -> impl Future<Output = T> {
+    WRITER_WAIT.scope(hook, PACKET_WRITER.scope(writer, operation))
+}
+
+/// Restores both task locals on a blocking host thread that can dispatch events.
+pub fn scope_writer_waits_sync<T>(
+    hook: WriterWaitHook,
+    writer: Option<u64>,
+    operation: impl FnOnce() -> T,
+) -> T {
+    WRITER_WAIT.sync_scope(hook, || PACKET_WRITER.sync_scope(writer, operation))
+}
+
+// Both the sending future and the queued completion own an endpoint. Whichever
+// finishes first revokes admission, including cancellation and writer shutdown.
+#[derive(Clone)]
+struct WriterWait(Arc<std::sync::Mutex<Option<Box<dyn Send>>>>);
+
+impl WriterWait {
+    fn begin(writer: u64) -> Option<Self> {
+        let guard = WRITER_WAIT.try_with(|hook| hook(writer)).ok()??;
+        Some(Self(Arc::new(std::sync::Mutex::new(Some(guard)))))
+    }
+}
+
+impl Drop for WriterWait {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+}
+
+// Native callbacks have no import context to lend to a second writer. It may
+// itself be blocked on the plugin waiting for this callback to return.
+fn cannot_wait_for_writer(writer: u64, transforming: bool) -> bool {
+    let has_hook = WRITER_WAIT.try_with(|_| ()).is_ok();
+    current_packet_writer().map_or(transforming && !has_hook, |current| {
+        current == writer || !has_hook || transforming
+    })
+}
+
 #[derive(Deserialize, Debug)]
 pub struct GameProfile {
     pub id: Uuid,

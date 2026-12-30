@@ -69,10 +69,10 @@ impl FlushRequest {
 /// [`Transform`] dropped it (a cancelled `PacketSentEvent`).
 pub enum Completion {
     /// After `write_frame` into the `BufWriter`.
-    Framed(oneshot::Sender<bool>),
+    Framed(oneshot::Sender<bool>, Option<crate::net::WriterWait>),
     /// After the TCP flush. Disconnect: `close()` follows, so the flush must be done.
     /// Flushes also while suspended, else a kick awaited inside the tick waits on its own barrier.
-    Flushed(oneshot::Sender<bool>),
+    Flushed(oneshot::Sender<bool>, Option<crate::net::WriterWait>),
 }
 
 /// What a [`Transform`] decided for its packet.
@@ -207,7 +207,7 @@ impl OutgoingPacket {
             group: PacketGroup::Single,
             data,
             transform: None,
-            completion: Some(Completion::Framed(completion)),
+            completion: Some(Completion::Framed(completion, None)),
             chunk_batch: None,
         }
     }
@@ -218,9 +218,20 @@ impl OutgoingPacket {
             group: PacketGroup::Single,
             data,
             transform: None,
-            completion: Some(Completion::Flushed(completion)),
+            completion: Some(Completion::Flushed(completion, None)),
             chunk_batch: None,
         }
+    }
+
+    pub(super) fn with_writer_wait(mut self, wait: Option<crate::net::WriterWait>) -> Self {
+        if let Self::Data {
+            completion: Some(Completion::Framed(_, slot) | Completion::Flushed(_, slot)),
+            ..
+        } = &mut self
+        {
+            *slot = wait;
+        }
+        self
     }
 
     /// Runs `transform` on the writer before the packet is framed.
@@ -284,17 +295,22 @@ pub async fn wait_for_write(
 /// Written: `Framed` releases now, `Flushed` waits for the TCP flush.
 fn complete(completion: Option<Completion>, on_flush: &mut Vec<oneshot::Sender<bool>>) {
     match completion {
-        Some(Completion::Framed(completion)) => {
+        Some(Completion::Framed(completion, wait)) => {
+            drop(wait);
             let _ = completion.send(true);
         }
-        Some(Completion::Flushed(completion)) => on_flush.push(completion),
+        // The writer flushes this prefix before polling another transform.
+        Some(Completion::Flushed(completion, _)) => on_flush.push(completion),
         None => {}
     }
 }
 
 /// Dropped: nothing to write or flush, so both release now.
 fn complete_dropped(completion: Option<Completion>) {
-    if let Some(Completion::Framed(completion) | Completion::Flushed(completion)) = completion {
+    if let Some(Completion::Framed(completion, wait) | Completion::Flushed(completion, wait)) =
+        completion
+    {
+        drop(wait);
         let _ = completion.send(false);
     }
 }
@@ -327,7 +343,8 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
     // Assembling an unobserved bundle cannot reenter the writer.
     let active = (!matches!(packet.group, PacketGroup::Bundle { observed: false }))
         .then(|| ActiveTransform::new(&ctx.in_transform));
-    let transformed = transform(std::mem::take(&mut packet.data));
+    let transformed =
+        crate::net::scope_packet_writer(ctx.id, transform(std::mem::take(&mut packet.data)));
     tokio::pin!(transformed);
     let Transformed {
         pre,
@@ -1116,11 +1133,16 @@ mod tests {
             let close = CancellationToken::new();
             let in_transform = Arc::new(AtomicBool::new(false));
             let (framed_tx, mut framed_rx) = oneshot::channel();
+            let wait = crate::net::scope_writer_waits(|_| Some(Box::new(())), None, async {
+                crate::net::WriterWait::begin(0).unwrap()
+            })
+            .await;
             let (entered_tx, entered_rx) = oneshot::channel();
             let (release_tx, release_rx) = oneshot::channel();
 
             tx.send(
                 OutgoingPacket::high_priority(Bytes::from_static(&[1]), framed_tx)
+                    .with_writer_wait(Some(wait.clone()))
                     .with_transform(Some(transform(Some(&[1]), &[&[5]]))),
             )
             .unwrap();
@@ -1166,6 +1188,9 @@ mod tests {
             ));
 
             entered_rx.await.unwrap();
+            // The next transform cannot inherit the previous send's admission,
+            // even though the sender hasn't polled its completion yet.
+            assert!(wait.0.lock().unwrap().is_none());
             assert_eq!(framed_rx.try_recv(), Ok(true));
             assert!(in_transform.load(Ordering::Acquire));
             if let Some(flushed) = &mut flushed {
@@ -1612,6 +1637,7 @@ mod tests {
         let (flag, seen_in) = (in_transform.clone(), seen.clone());
         tx.send(packet(1).with_transform(Some(Box::new(move |_| {
             Box::pin(async move {
+                assert_eq!(crate::net::current_packet_writer(), Some(0));
                 seen_in.store(flag.load(Ordering::Acquire), Ordering::Release);
                 Transformed {
                     pre: Vec::new(),

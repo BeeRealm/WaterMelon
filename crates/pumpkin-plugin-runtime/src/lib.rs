@@ -4,7 +4,7 @@ mod lifecycle;
 mod policy;
 mod spawn;
 
-pub use chain::current_packet_writer;
+pub use chain::{begin_packet_writer_wait, current_packet_writer};
 pub use executor::{
     LegacyGuestScope, LegacyStore, StoreDataMut, StoreExecutor, StoreFuture, StoreHandle,
 };
