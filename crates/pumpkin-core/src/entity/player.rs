@@ -6184,6 +6184,7 @@ impl Player {
                 self.on_screen_handler_opened(&self.player_screen_handler);
 
                 new_world.send_world_info(&player);
+                crate::world::chunker::update_position(&player);
                 if !new_world.send_center_chunk(&player).await {
                     return false;
                 }
