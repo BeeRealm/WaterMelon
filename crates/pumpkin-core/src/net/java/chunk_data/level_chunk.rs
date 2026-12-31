@@ -49,6 +49,7 @@ impl<'a> CChunkData<'a> {
     }
 
     /// Includes sky layers the client can allocate when neighbouring chunks arrive first.
+    #[must_use]
     pub fn with_neighbors(self, loaded_chunks: &'a light::LoadedChunks) -> impl ClientPacket + 'a {
         ChunkWithNeighbors {
             packet: self,
@@ -75,7 +76,7 @@ impl ClientPacket for ChunkWithNeighbors<'_> {
         version: &JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
         self.packet
-            .write_data(write, version, Some(self.loaded_chunks))
+            .write_data(write, *version, Some(self.loaded_chunks))
     }
 }
 
@@ -85,7 +86,7 @@ impl ClientPacket for CChunkData<'_> {
         write: impl Write,
         version: &JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
-        self.write_data(write, version, None)
+        self.write_data(write, *version, None)
     }
 }
 
@@ -93,7 +94,7 @@ impl CChunkData<'_> {
     fn write_data(
         &self,
         mut write: impl Write,
-        version: &JavaMinecraftVersion,
+        version: JavaMinecraftVersion,
         loaded_chunks: Option<&light::LoadedChunks>,
     ) -> Result<(), WritingError> {
         let chunk = self.chunk;
@@ -122,7 +123,7 @@ impl CChunkData<'_> {
 
         // Snapshot NBT separately so the section and pending-entity locks never overlap.
         let mut entities_buf = Vec::new();
-        let trials = self.write_block_entities(&mut entities_buf, *version)?;
+        let trials = self.write_block_entities(&mut entities_buf, version)?;
         let mut sections_buf = Vec::new();
         {
             let block_sections =
@@ -143,13 +144,7 @@ impl CChunkData<'_> {
                 if trial.is_active(&block_sections, chunk.section.min_y) {
                     trial.tag.put_long("next_mob_spawns_at", trial.next);
                 }
-                write_entry(
-                    &mut entities_buf,
-                    *version,
-                    &trial.pos,
-                    trial.id,
-                    &trial.tag,
-                )?;
+                write_entry(&mut entities_buf, version, &trial.pos, trial.id, &trial.tag)?;
             }
         }
         write.write_var_int(&sections_buf.len().try_into().map_err(|_| {
@@ -162,13 +157,7 @@ impl CChunkData<'_> {
 
         write.write_slice(&entities_buf)?;
 
-        light::write_chunk_light(
-            chunk,
-            self.has_skylight,
-            loaded_chunks,
-            &mut write,
-            *version,
-        )
+        light::write_chunk_light(chunk, self.has_skylight, loaded_chunks, &mut write, version)
     }
 
     fn write_block_entities(
