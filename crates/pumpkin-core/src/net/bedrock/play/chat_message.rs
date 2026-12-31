@@ -1,5 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::plugin::world_audience::WorldAudienceChannels;
+use crate::world::World;
 
 impl BedrockClient {
     pub async fn handle_chat_message(
@@ -43,7 +45,8 @@ impl BedrockClient {
                     packet.filtered_message.map(std::borrow::Cow::into_owned),
                 );
 
-                server.broadcast_editioned(&je_packet, &be_packet);
+                let recipients = server.world_audience_recipients(&player.world(), WorldAudienceChannels::CHAT);
+                World::broadcast_editioned_to(&je_packet, &be_packet, recipients.iter());
             }
         }}
     }

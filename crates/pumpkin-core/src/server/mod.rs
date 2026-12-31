@@ -15,6 +15,7 @@ use crate::plugin::PluginManager;
 use crate::plugin::loader::PluginLoader;
 use crate::plugin::player::player_login::PlayerLoginEvent;
 use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
+use crate::plugin::world_audience::{WorldAudienceChannels, WorldAudienceEvent};
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
@@ -38,7 +39,7 @@ use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
 use pumpkin_protocol::java::client::play::{CChangeDifficulty, CPlayerInfoUpdate, CTabList};
-use pumpkin_protocol::{BClientPacket, ClientPacket, java::client::config::CPluginMessage};
+use pumpkin_protocol::{ClientPacket, java::client::config::CPluginMessage};
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector3::Vector3;
@@ -64,6 +65,7 @@ use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+use uuid::Uuid;
 
 pub mod builtin_test_functions;
 mod connection_cache;
@@ -1766,12 +1768,60 @@ impl Server {
         World::broadcast_java_players(packet, self.player_list().iter());
     }
 
-    pub(crate) fn broadcast_editioned<J: ClientPacket, B: BClientPacket>(
-        &self,
-        java: &J,
-        bedrock: &B,
-    ) {
-        World::broadcast_editioned_to(java, bedrock, self.player_list().iter());
+    /// Collects the current world audience policy from native plugins.
+    pub(crate) fn world_audience(self: &Arc<Self>) -> WorldAudienceEvent {
+        self.plugin_manager
+            .fire_blocking(self, WorldAudienceEvent::default())
+    }
+
+    /// Returns the online recipients of a player-originated feature from the given world.
+    #[must_use]
+    pub fn world_audience_recipients(
+        self: &Arc<Self>,
+        world: &World,
+        channel: WorldAudienceChannels,
+    ) -> Vec<Arc<Player>> {
+        let audience = self.world_audience();
+        let mut players = self.player_list();
+        if !audience.is_empty() {
+            players.retain(|player| audience.shares(world.uuid, player.world().uuid, channel));
+        }
+        players
+    }
+
+    /// Updates both directions of the player list after a plugin changes isolation for a world.
+    pub fn refresh_world_tab(self: &Arc<Self>, world: Uuid) {
+        let audience = self.world_audience();
+        let players = self.player_list();
+        for player in players.iter().filter(|p| p.world().uuid == world) {
+            for other in &players {
+                let other_world = other.world().uuid;
+                if other_world != world {
+                    let visible = audience.shares(world, other_world, WorldAudienceChannels::TAB);
+                    World::sync_tab_pair(self, player, other, visible);
+                    World::sync_tab_pair(self, other, player, visible);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn sync_tab_world_change(self: &Arc<Self>, player: &Arc<Player>, from: Uuid) {
+        let to = player.world().uuid;
+        let audience = self.world_audience();
+        let tab = WorldAudienceChannels::TAB;
+        if from == to || !(audience.isolates(from, tab) || audience.isolates(to, tab)) {
+            return;
+        }
+        for other in self.player_list() {
+            if other.gameprofile.id != player.gameprofile.id {
+                let world = other.world().uuid;
+                let visible = audience.shares(to, world, tab);
+                if visible != audience.shares(from, world, tab) {
+                    World::sync_tab_pair(self, player, &other, visible);
+                    World::sync_tab_pair(self, &other, player, visible);
+                }
+            }
+        }
     }
 
     /// Broadcasts custom server links to all players on the server.
@@ -1826,8 +1876,12 @@ impl Server {
         sender_name: &TextComponent,
         target_name: Option<&TextComponent>,
     ) {
+        let recipients = sender_player.map_or_else(
+            || self.player_list(),
+            |sender| self.world_audience_recipients(&sender.world(), WorldAudienceChannels::CHAT),
+        );
         World::send_chat_message_to(
-            self.player_list().iter(),
+            recipients.iter(),
             message,
             is_filtered,
             sender_player,

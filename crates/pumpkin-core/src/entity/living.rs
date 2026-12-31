@@ -3623,10 +3623,13 @@ impl LivingEntity {
             }
 
             if show_death_messages && let Some(server) = world.server.upgrade() {
+                use crate::plugin::world_audience::WorldAudienceChannels;
                 use crate::world::scoreboard::NameTagVisibility;
 
                 let team = dyn_self.get_shared_team();
-                for recipient in server.get_all_players() {
+                for recipient in
+                    server.world_audience_recipients(&world, WorldAudienceChannels::ANNOUNCEMENTS)
+                {
                     let visible =
                         team.as_ref()
                             .is_none_or(|team| match team.death_message_visibility {

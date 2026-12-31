@@ -619,6 +619,87 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn world_audience_follows_players_between_overworld_arenas() -> TestResult<()> {
+        use crate::plugin::world_audience::{
+            WorldAudienceChannels as Channels, WorldAudienceEvent,
+        };
+        use pumpkin_protocol::java::client::play::CSystemChatMessage;
+        use std::sync::atomic::AtomicBool;
+
+        let (server, lobby, player, peer) = java_player_with_peer()?;
+        let arena = server.create_in_memory_void_world("arena".into(), Dimension::OVERWORLD)?;
+        let (other, other_peer) = join_test_player(&server, &arena, "ArenaPlayer")?;
+        let mut lobby_packets = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let mut arena_packets = TCPNetworkDecoder::new(tokio::io::BufReader::new(other_peer));
+        let enabled = Arc::new(AtomicBool::new(true));
+        let active = enabled.clone();
+        let id = arena.uuid;
+        listen(&server, move |event: &mut WorldAudienceEvent| {
+            if active.load(Ordering::Relaxed) {
+                event.isolate(id, Channels::TAB | Channels::CHAT);
+            }
+        });
+        server.refresh_world_tab(id);
+        player.set_tab_list_latency(42);
+        arena.announce_player_join(&other, &server).await;
+        server.broadcast_chat_message(
+            &PlayerChatMessage::system("arena only".into()),
+            |_| false,
+            Some(&other),
+            (pumpkin_data::world::RAW + 1).into(),
+            &TextComponent::empty(),
+            None,
+        );
+        let remove = CRemovePlayerInfo::to_id(CURRENT_MC_VERSION);
+        let update = CPlayerInfoUpdate::to_id(CURRENT_MC_VERSION);
+        let chat = CDisguisedChatMessage::to_id(CURRENT_MC_VERSION);
+        let announcement = CSystemChatMessage::to_id(CURRENT_MC_VERSION);
+        let outside = received_packets(&player, &mut lobby_packets).await?;
+        let inside = received_packets(&other, &mut arena_packets).await?;
+        assert!(outside.iter().any(|(id, _)| *id == remove));
+        assert!(inside.iter().any(|(id, _)| *id == remove));
+        assert!(outside.iter().any(|(id, _)| *id == announcement));
+        assert!(outside.iter().all(|(id, _)| *id != chat));
+        assert!(inside.iter().any(|(id, _)| *id == chat));
+        assert!(inside.iter().all(|(id, _)| *id != update));
+
+        enabled.store(false, Ordering::Relaxed);
+        server.refresh_world_tab(id);
+        assert!(
+            received_packets(&other, &mut arena_packets)
+                .await?
+                .iter()
+                .any(|(id, data)| {
+                    *id == update && data[0] & PlayerInfoFlags::ADD_PLAYER.bits() != 0
+                })
+        );
+        enabled.store(true, Ordering::Relaxed);
+        server.refresh_world_tab(id);
+        assert!(!in_list(
+            &server.world_audience_recipients(&lobby, Channels::CHAT),
+            &other
+        ));
+        arena
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        player
+            .teleport_world(arena.clone(), Vector3::new(0.5, 65.0, 0.5), None, None)
+            .await;
+        assert!(in_list(
+            &server.world_audience_recipients(&arena, Channels::CHAT),
+            &player
+        ));
+        let packets = received_packets(&other, &mut arena_packets).await?;
+        assert!(
+            packets.iter().any(
+                |(id, data)| *id == update && data[0] & PlayerInfoFlags::ADD_PLAYER.bits() != 0
+            )
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn chat_and_tab_list_span_dimensions() -> TestResult<()> {
         let (server, end, sender, _peer) = java_player_in(&Dimension::THE_END)?;
         let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);

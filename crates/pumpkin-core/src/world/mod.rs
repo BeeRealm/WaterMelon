@@ -80,6 +80,7 @@ use crate::{
             player_change_world::PlayerChangeWorldEvent, player_join::PlayerJoinEvent,
             player_leave::PlayerLeaveEvent, player_respawn::PlayerRespawnEvent,
         },
+        world_audience::WorldAudienceChannels,
     },
     server::Server,
 };
@@ -3106,7 +3107,7 @@ impl World {
             &actor_data,
         );
 
-        let players = server.player_list();
+        let players = server.world_audience_recipients(self, WorldAudienceChannels::TAB);
         for existing in players.iter().filter(|p| {
             p.gameprofile.id != gameprofile.id && p.tab_list_listed.load(Ordering::Relaxed)
         }) {
@@ -3150,12 +3151,15 @@ impl World {
             }
         }
         if !event.cancelled {
-            server.broadcast_editioned(
+            let recipients = server
+                .world_audience_recipients(&player.world(), WorldAudienceChannels::ANNOUNCEMENTS);
+            Self::broadcast_editioned_to(
                 &CSystemChatMessage::new(&event.join_message, false),
                 &Self::component_to_bedrock_text(
                     &event.join_message,
                     pumpkin_util::translation::Locale::EnUs,
                 ),
+                recipients.iter(),
             );
             info!("{}", event.join_message.to_pretty_console());
         }
@@ -3256,7 +3260,7 @@ impl World {
         // so this must precede entity tracking and the first chunks.
         self.broadcast_new_player(player, None);
 
-        let mut players = server.player_list();
+        let (mut players, unlisted) = self.tab_audience(server);
         players.retain(|p| p.gameprofile.id != player.gameprofile.id);
         Self::enqueue_java_player_list_snapshot(
             server,
@@ -3264,6 +3268,9 @@ impl World {
             &players,
             base_config.allow_chat_reports,
         );
+        if !unlisted.is_empty() {
+            Self::enqueue_java_profiles(server, client, &unlisted, true, false);
+        }
 
         // Send the current ticking state to the new player so they are in sync.
         server.tick_rate_manager.update_joining_player(player).await;
@@ -3961,6 +3968,9 @@ impl World {
                     .repair_respawned_player(player, &target_world);
             }
         } else {
+            if let Some(server) = target_world.server.upgrade() {
+                server.sync_tab_world_change(player, self.uuid);
+            }
             target_world.add_arriving_player(player);
             target_world
                 .entity_tracker
@@ -4251,7 +4261,24 @@ impl World {
         Ok(())
     }
 
-    fn broadcast_new_player(&self, player: &Player, except: Option<Uuid>) {
+    fn tab_audience(&self, server: &Arc<Server>) -> (Vec<Arc<Player>>, Vec<Arc<Player>>) {
+        let audience = server.world_audience();
+        let mut players = server.player_list();
+        let mut unlisted = Vec::new();
+        if !audience.is_empty() {
+            players.retain(|p| {
+                let visible =
+                    audience.shares(self.uuid, p.world().uuid, WorldAudienceChannels::TAB);
+                if !visible && server.basic_config.allow_chat_reports {
+                    unlisted.push(p.clone());
+                }
+                visible
+            });
+        }
+        (players, unlisted)
+    }
+
+    fn broadcast_new_player(&self, player: &Arc<Player>, except: Option<Uuid>) {
         let profile = &player.gameprofile;
         let properties = profile.properties.load();
         let tab_list_name = player.get_tab_list_name();
@@ -4273,10 +4300,19 @@ impl World {
         }];
         let java = CPlayerInfoUpdate::new(Self::TAB_LIST_ADD_FLAGS, &entry);
         if let Some(server) = self.server.upgrade() {
-            let players = server.player_list();
+            let (players, unlisted) = self.tab_audience(&server);
             let recipients = players.iter().filter(|p| Some(p.gameprofile.id) != except);
             Self::broadcast_java_players(&java, recipients.clone());
             Self::send_bedrock_tab_list_visibility(&server, player, recipients);
+            for client in unlisted.iter().filter_map(|viewer| viewer.client.java()) {
+                Self::enqueue_java_profiles(
+                    &server,
+                    client,
+                    std::slice::from_ref(player),
+                    true,
+                    false,
+                );
+            }
         } else {
             Self::broadcast_editioned_to(
                 &java,
@@ -4289,7 +4325,7 @@ impl World {
         }
     }
 
-    /// Starts tracking a player whose tab entry remains present during a dimension change.
+    /// Starts tracking after the destination's tab entries have been sent.
     pub fn add_arriving_player(&self, player: &Arc<Player>) {
         self.entity_tracker
             .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
@@ -4297,9 +4333,53 @@ impl World {
 
     pub(crate) fn broadcast_bedrock_tab_list_visibility(&self, player: &Player) {
         if let Some(server) = self.server.upgrade() {
-            Self::send_bedrock_tab_list_visibility(&server, player, server.player_list().iter());
+            let recipients = server.world_audience_recipients(self, WorldAudienceChannels::TAB);
+            Self::send_bedrock_tab_list_visibility(&server, player, recipients.iter());
         } else {
             self.broadcast_bedrock_all(&player.bedrock_tab_list_update());
+        }
+    }
+
+    // Signed chat needs the profile even when unlisted. Otherwise use remove/add because
+    // proxies translating to pre-1.19.3 clients discard UpdateListed.
+    pub(crate) fn sync_tab_pair(
+        server: &Server,
+        viewer: &Player,
+        subject: &Arc<Player>,
+        visible: bool,
+    ) {
+        if let Some(client) = viewer.client.java() {
+            if visible {
+                Self::enqueue_java_player_list_snapshot(
+                    server,
+                    client,
+                    std::slice::from_ref(subject),
+                    server.basic_config.allow_chat_reports,
+                );
+            } else if server.basic_config.allow_chat_reports {
+                let entry = [java::client::play::Player {
+                    uuid: subject.gameprofile.id,
+                    actions: &[PlayerAction::UpdateListed(false)],
+                }];
+                client.try_send_packet(&CPlayerInfoUpdate::new(
+                    PlayerInfoFlags::UPDATE_LISTED.bits(),
+                    &entry,
+                ));
+            } else {
+                client.try_send_packet(&CRemovePlayerInfo::new(&[subject.gameprofile.id]));
+            }
+        } else if let Some(client) = viewer.client.bedrock() {
+            if visible {
+                Self::enqueue_bedrock_player_list_entry(
+                    server,
+                    client,
+                    subject,
+                    &subject.bedrock_tab_list_update(),
+                );
+            } else if let Ok(data) = client.serialize_packet(&subject.bedrock_player_list_removal())
+            {
+                client.try_enqueue_packet(data);
+            }
         }
     }
 
@@ -4409,7 +4489,7 @@ impl World {
                     });
                     if !event.cancelled && (!player.client.spawn_pending() || announced) {
                         for recipient in server
-                            .player_list()
+                            .world_audience_recipients(self, WorldAudienceChannels::ANNOUNCEMENTS)
                             .iter()
                             .filter(|p| p.gameprofile.id != uuid)
                         {
@@ -4429,6 +4509,16 @@ impl World {
         client: &JavaClient,
         players: &[Arc<Player>],
         allow_chat_reports: bool,
+    ) {
+        Self::enqueue_java_profiles(server, client, players, allow_chat_reports, true);
+    }
+
+    fn enqueue_java_profiles(
+        server: &Server,
+        client: &JavaClient,
+        players: &[Arc<Player>],
+        allow_chat_reports: bool,
+        visible: bool,
     ) {
         let mut data = Vec::with_capacity(players.len());
         for player in players {
@@ -4475,7 +4565,9 @@ impl World {
                 }
                 actions.extend([
                     PlayerAction::UpdateGameMode(VarInt(player.gamemode.load() as i32)),
-                    PlayerAction::UpdateListed(player.tab_list_listed.load(Ordering::Relaxed)),
+                    PlayerAction::UpdateListed(
+                        visible && player.tab_list_listed.load(Ordering::Relaxed),
+                    ),
                     PlayerAction::UpdateLatency(VarInt(
                         player.tab_list_latency.load(Ordering::Relaxed),
                     )),

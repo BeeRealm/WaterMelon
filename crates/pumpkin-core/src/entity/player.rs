@@ -1425,10 +1425,11 @@ impl Player {
             .display_name
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = display_name;
+        *guard = display_name.clone();
+        drop(guard);
         self.broadcast_player_info(
             PlayerInfoFlags::UPDATE_DISPLAY_NAME,
-            PlayerAction::UpdateDisplayName(guard.as_ref()),
+            PlayerAction::UpdateDisplayName(display_name.as_ref()),
         );
     }
 
@@ -1444,10 +1445,11 @@ impl Player {
             .tab_list_name
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = name;
+        *guard = name.clone();
+        drop(guard);
         self.broadcast_player_info(
             PlayerInfoFlags::UPDATE_DISPLAY_NAME,
-            PlayerAction::UpdateDisplayName(guard.as_ref()),
+            PlayerAction::UpdateDisplayName(name.as_ref()),
         );
     }
 
@@ -1491,7 +1493,10 @@ impl Player {
         let packet = CPlayerInfoUpdate::new(flag.bits(), &entries);
         let world = self.world();
         if let Some(server) = world.server.upgrade() {
-            server.broadcast_player_info(&packet);
+            use crate::plugin::world_audience::WorldAudienceChannels;
+
+            let recipients = server.world_audience_recipients(&world, WorldAudienceChannels::TAB);
+            World::broadcast_java_players(&packet, recipients.iter());
         } else {
             world.broadcast_packet_all(&packet);
         }
@@ -6175,6 +6180,7 @@ impl Player {
                 player.get_entity().last_pos.store(position);
 
                 // Registered after positioning, so spawns carry the new position.
+                server.sync_tab_world_change(&player, current_world.uuid);
                 new_world.add_arriving_player(&player);
                 drop(transfer);
 

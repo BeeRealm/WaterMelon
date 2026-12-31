@@ -3,6 +3,7 @@ pub mod events;
 pub mod gui;
 pub mod tab_list;
 pub mod title;
+pub mod world_audience;
 
 use std::{pin::Pin, sync::Arc};
 
