@@ -128,56 +128,62 @@ pub struct EncodedChunk {
     pub position: Vector2<i32>,
     pub payload: Bytes,
     pub chunk_ref: Weak<ChunkData>,
-    section_revision: u64,
     block_entity_revision: u64,
-    biome_revisions: [u64; 9],
+    section_revisions: [(u64, u64); 9],
 }
 
 impl EncodedChunk {
-    // The biome resolver samples one quart into the eight surrounding chunks.
-    // Zero denotes a missing neighbour, for which the resolver uses our own edge.
-    fn biome_revisions(batch: &PreparedBatch, chunk: &ChunkData) -> [u64; 9] {
+    // Biomes sample the surrounding chunks and sky masks depend on their non-air sections.
+    fn section_revisions(batch: &PreparedBatch, chunk: &ChunkData) -> [(u64, u64); 9] {
         std::array::from_fn(|index| {
             let dx = index as i32 % 3 - 1;
             let dz = index as i32 / 3 - 1;
             if dx == 0 && dz == 0 {
-                return chunk.section.biome_revision();
+                return (
+                    chunk.section.biome_revision(),
+                    chunk.section.revision.load(Ordering::Acquire),
+                );
             }
             batch
                 .loaded_chunks
                 .get(&Vector2::new(chunk.x + dx, chunk.z + dz))
-                .map_or(0, |other| other.section.biome_revision())
+                .map_or((0, 0), |other| {
+                    let revision = if batch.has_skylight {
+                        other.section.revision.load(Ordering::Acquire)
+                    } else {
+                        0
+                    };
+                    (other.section.biome_revision(), revision)
+                })
         })
     }
 
     fn is_fresh_for(&self, batch: &PreparedBatch, chunk: &SyncChunk) -> bool {
         std::ptr::eq(self.chunk_ref.as_ptr(), Arc::as_ptr(chunk))
-            && self.section_revision == chunk.section.revision.load(Ordering::Acquire)
             && self.block_entity_revision
                 == chunk.block_entity_snapshot_revision.load(Ordering::Acquire)
-            && self.biome_revisions == Self::biome_revisions(batch, chunk)
+            && self.section_revisions == Self::section_revisions(batch, chunk)
     }
 
     fn encode(batch: &PreparedBatch, candidate: &PreparedChunk) -> Option<Self> {
         let chunk = &candidate.chunk;
         // Sample before reading any data. An edit racing the encode then invalidates
         // the result even if it finishes before the cache insertion.
-        let section_revision = chunk.section.revision.load(Ordering::Acquire);
         let block_entity_revision = chunk.block_entity_snapshot_revision.load(Ordering::Acquire);
-        let biome_revisions = Self::biome_revisions(batch, chunk);
+        let section_revisions = Self::section_revisions(batch, chunk);
         let mut chunk_buf = Vec::with_capacity(32 * 1024);
         let biomes =
             CachedChunkBiomeResolver::new(chunk, &batch.loaded_chunks, batch.biome_zoom_seed)
                 .fill_sections();
-        let packet = CChunkData::new(chunk, &biomes, batch.has_skylight);
+        let packet = CChunkData::new(chunk, &biomes, batch.has_skylight)
+            .with_neighbors(&batch.loaded_chunks);
         JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
         Some(Self {
             position: candidate.position,
             payload: Bytes::from(chunk_buf),
             chunk_ref: Arc::downgrade(chunk),
-            section_revision,
             block_entity_revision,
-            biome_revisions,
+            section_revisions,
         })
     }
 }
@@ -818,6 +824,24 @@ mod tests {
             biome != encode(),
             "batch edit did not invalidate the packet"
         );
+    }
+
+    #[test]
+    fn neighbor_terrain_invalidates_cached_open_sky() {
+        let batch = batch_for(Vector2::new(0, 0), 0);
+        let chunk = &batch.chunks[0].chunk;
+        let neighbor = ChunkData::empty_sync(1, 0);
+        batch
+            .loaded_chunks
+            .insert(Vector2::new(1, 0), neighbor.clone());
+        chunk.light_engine.lock().unwrap().sky_light =
+            vec![pumpkin_world::chunk::format::LightContainer::Empty(15); chunk.section.count]
+                .into();
+        let cache = DashMap::new();
+        let before = ChunkSender::encode_batch_shared(&batch, &cache);
+        neighbor.set_block_absolute_y(0, 65, 0, pumpkin_data::Block::STONE.default_state.id);
+        let after = ChunkSender::encode_batch_shared(&batch, &cache);
+        assert!(after[0].payload.len() > before[0].payload.len());
     }
 
     #[test]

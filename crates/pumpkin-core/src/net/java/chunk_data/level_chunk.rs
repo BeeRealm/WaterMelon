@@ -47,13 +47,54 @@ impl<'a> CChunkData<'a> {
             has_skylight,
         }
     }
+
+    /// Includes sky layers the client can allocate when neighbouring chunks arrive first.
+    pub fn with_neighbors(self, loaded_chunks: &'a light::LoadedChunks) -> impl ClientPacket + 'a {
+        ChunkWithNeighbors {
+            packet: self,
+            loaded_chunks,
+        }
+    }
+}
+
+struct ChunkWithNeighbors<'a> {
+    packet: CChunkData<'a>,
+    loaded_chunks: &'a light::LoadedChunks,
+}
+
+impl MultiVersionJavaPacket for ChunkWithNeighbors<'_> {
+    fn to_id(version: JavaMinecraftVersion) -> i32 {
+        CChunkData::to_id(version)
+    }
+}
+
+impl ClientPacket for ChunkWithNeighbors<'_> {
+    fn write_packet_data(
+        &self,
+        write: impl Write,
+        version: &JavaMinecraftVersion,
+    ) -> Result<(), WritingError> {
+        self.packet
+            .write_data(write, version, Some(self.loaded_chunks))
+    }
 }
 
 impl ClientPacket for CChunkData<'_> {
     fn write_packet_data(
         &self,
+        write: impl Write,
+        version: &JavaMinecraftVersion,
+    ) -> Result<(), WritingError> {
+        self.write_data(write, version, None)
+    }
+}
+
+impl CChunkData<'_> {
+    fn write_data(
+        &self,
         mut write: impl Write,
         version: &JavaMinecraftVersion,
+        loaded_chunks: Option<&light::LoadedChunks>,
     ) -> Result<(), WritingError> {
         let chunk = self.chunk;
         write.write_i32_be(chunk.x)?;
@@ -121,12 +162,15 @@ impl ClientPacket for CChunkData<'_> {
 
         write.write_slice(&entities_buf)?;
 
-        // Same masks as LIGHT_UPDATE, see `light::sky_light_masks`.
-        light::write_chunk_light(chunk, self.has_skylight, &mut write, *version)
+        light::write_chunk_light(
+            chunk,
+            self.has_skylight,
+            loaded_chunks,
+            &mut write,
+            *version,
+        )
     }
-}
 
-impl CChunkData<'_> {
     fn write_block_entities(
         &self,
         mut write: impl Write,

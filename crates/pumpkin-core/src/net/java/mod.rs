@@ -565,7 +565,8 @@ impl JavaClient {
                 let pos = Vector2::new(chunk.x, chunk.z);
                 let mut buf = Vec::with_capacity(32 * 1024);
                 let biomes = chunk_data::section_biomes(&chunk, &level);
-                let packet = CChunkData::new(&chunk, &biomes, has_skylight);
+                let packet = CChunkData::new(&chunk, &biomes, has_skylight)
+                    .with_neighbors(&level.loaded_chunks);
                 if let Err(err) = Self::write_packet(&packet, &mut buf) {
                     error!("Failed to write chunk data: {err:?}");
                     serialized.push((pos, None));
