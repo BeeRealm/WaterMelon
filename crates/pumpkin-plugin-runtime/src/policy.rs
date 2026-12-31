@@ -1,6 +1,6 @@
 use std::future::Future;
 
-use crate::chain::{ReentryContext, RootAdmission, RootAdmissionGuard, scope};
+use crate::chain::{ReentryContext, RootAdmission, RootAdmissionGuard, WriterCallback, scope};
 
 mod sealed {
     pub trait StorePolicy {}
@@ -59,6 +59,24 @@ impl LegacySyncReentry {
 
     pub(crate) async fn acquire_root(&self) -> wasmtime::Result<RootAdmissionGuard> {
         self.root_admission.acquire_root().await
+    }
+
+    /// Keep the writer's FIFO position until an admitted import depends on it.
+    /// Only that writer can then join the import's chain across the task boundary.
+    pub(crate) async fn admit_writer(
+        &self,
+        writer: &WriterCallback,
+    ) -> wasmtime::Result<(ReentryContext, RootAdmissionGuard)> {
+        tokio::select! {
+            biased;
+            root = self.acquire_root() => {
+                let root = root?;
+                Ok((root.context(), root))
+            }
+            (context, lease) = writer.join_waiter(&self.root_admission) => {
+                Ok((context.within_depth_limit()?, lease))
+            }
+        }
     }
 
     /// Runs Store bootstrap work under the same admission authority used by

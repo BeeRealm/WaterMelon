@@ -5225,6 +5225,11 @@ impl World {
                                 return false;
                             }
                             let saved = pending.remove(position);
+                            if saved.is_some() {
+                                chunk
+                                    .block_entity_snapshot_revision
+                                    .fetch_add(1, Ordering::Release);
+                            }
                             let removed =
                                 live.as_mut().and_then(|entities| entities.remove(position));
                             if let Some(ref entity) = removed
@@ -6867,6 +6872,11 @@ impl World {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let removed = remove_live();
                 let removed_pending = pending.remove(block_pos).is_some();
+                if removed_pending {
+                    chunk
+                        .block_entity_snapshot_revision
+                        .fetch_add(1, Ordering::Release);
+                }
                 if removed.is_some() || removed_pending {
                     self.custom_block_entity_data.remove(block_pos);
                     chunk.mark_dirty(true);

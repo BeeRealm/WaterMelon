@@ -255,8 +255,12 @@ where
             (context, lease)
         } else {
             self.ensure_accepting("Wasm plugin store is shutting down")?;
-            let admission = self.shared.policy.acquire_root().await?;
-            (admission.context(), admission)
+            if let Some(writer) = &writer_callback {
+                self.shared.policy.admit_writer(writer).await?
+            } else {
+                let admission = self.shared.policy.acquire_root().await?;
+                (admission.context(), admission)
+            }
         };
         let job: Box<dyn GuestStoreJob<T>> = Box::new(GuestStoreCall {
             call,

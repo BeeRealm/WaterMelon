@@ -208,6 +208,7 @@ impl<'a> ChunkCursor<'a> {
             return false;
         };
         section.set(local_x, y_in_section, local_z, light_level);
+        chunk.section.mark_content_changed();
         drop(light_engine);
 
         if !chunk.is_dirty() {
@@ -257,6 +258,7 @@ impl<'a> ChunkCursor<'a> {
         let written = match (write, target.as_mut()) {
             (Some(level), Some((section, x, y, z))) => {
                 section.set(*x, *y, *z, level);
+                chunk.section.mark_content_changed();
                 true
             }
             _ => false,
@@ -302,6 +304,7 @@ impl<'a> ChunkCursor<'a> {
         })?;
 
         section.set(local_x, y_in_section, local_z, new_level);
+        chunk.section.mark_content_changed();
         drop(engine);
         if !chunk.is_dirty() {
             chunk.mark_dirty(true);

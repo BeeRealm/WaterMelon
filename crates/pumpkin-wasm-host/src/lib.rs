@@ -664,7 +664,13 @@ pub(crate) async fn run_blocking<R: Send + 'static>(
 ) -> wasmtime::Result<R> {
     active_plugin(accessor)?
         .store
-        .spawn_blocking_in_active_context(operation)
+        .spawn_blocking_in_active_context(move || {
+            pumpkin_core::net::scope_writer_waits_sync(
+                pumpkin_plugin_runtime::begin_packet_writer_wait,
+                pumpkin_plugin_runtime::current_packet_writer(),
+                operation,
+            )
+        })
         .await
 }
 
@@ -683,11 +689,12 @@ pub(crate) async fn in_active_context<R>(
     active_plugin(accessor)?
         .store
         .in_active_context(async {
-            if let Some(writer) = pumpkin_plugin_runtime::current_packet_writer() {
-                pumpkin_core::net::bedrock::scope_packet_writer(writer, future).await
-            } else {
-                future.await
-            }
+            pumpkin_core::net::scope_writer_waits(
+                pumpkin_plugin_runtime::begin_packet_writer_wait,
+                pumpkin_plugin_runtime::current_packet_writer(),
+                future,
+            )
+            .await
         })
         .await
 }

@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     future::{Future, poll_fn},
     mem,
     pin::pin,
@@ -9,6 +9,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
+    task::{Poll, Waker},
     time::{Duration, Instant},
 };
 
@@ -343,19 +344,65 @@ impl ReentryContext {
 
 /// A packet writer awaiting a guest callback. The context carrying it can outlive the
 /// callback, e.g. in a guest task the callback abandoned, so it names the wait as well.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct PacketWriter {
     id: u64,
     callback: u64,
 }
 
 static NEXT_WRITER_CALLBACK: AtomicU64 = AtomicU64::new(0);
-static WAITING_WRITER_CALLBACKS: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 
-fn waiting_callbacks() -> std::sync::MutexGuard<'static, BTreeSet<u64>> {
-    WAITING_WRITER_CALLBACKS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+struct WriterCalls {
+    callbacks: BTreeMap<PacketWriter, Option<Waker>>,
+    waits: Vec<(u64, ReentryContext)>,
+}
+
+static WRITER_CALLS: Mutex<WriterCalls> = Mutex::new(WriterCalls {
+    callbacks: BTreeMap::new(),
+    waits: Vec::new(),
+});
+
+fn writer_calls() -> std::sync::MutexGuard<'static, WriterCalls> {
+    WRITER_CALLS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct WriterWait(u64, ReentryContext);
+
+/// Registers a host import waiting for a writer. The writer may already be blocked
+/// on admission for an earlier packet in its FIFO. Wake it to retry as a descendant.
+#[must_use]
+pub fn begin_packet_writer_wait(id: u64) -> Option<Box<dyn Send>> {
+    let context = ReentryContext::current()?;
+    let mut calls = writer_calls();
+    calls.waits.push((id, context));
+    let first = PacketWriter { id, callback: 0 };
+    let last = PacketWriter {
+        id,
+        callback: u64::MAX,
+    };
+    let wake: Vec<_> = calls
+        .callbacks
+        .range_mut(first..=last)
+        .filter_map(|(_, waker)| waker.take())
+        .collect();
+    drop(calls);
+    for waker in wake {
+        waker.wake();
+    }
+    Some(Box::new(WriterWait(id, context)))
+}
+
+impl Drop for WriterWait {
+    fn drop(&mut self) {
+        let mut calls = writer_calls();
+        if let Some(index) = calls
+            .waits
+            .iter()
+            .position(|wait| *wait == (self.0, self.1))
+        {
+            calls.waits.swap_remove(index);
+        }
+    }
 }
 
 /// Marks writer `id` as waiting on a guest callback until dropped.
@@ -364,18 +411,39 @@ pub struct WriterCallback(PacketWriter);
 impl WriterCallback {
     pub fn wait(id: u64) -> Self {
         let callback = NEXT_WRITER_CALLBACK.fetch_add(1, Ordering::Relaxed);
-        waiting_callbacks().insert(callback);
-        Self(PacketWriter { id, callback })
+        let writer = PacketWriter { id, callback };
+        writer_calls().callbacks.insert(writer, None);
+        Self(writer)
     }
 
     pub const fn writer(&self) -> PacketWriter {
         self.0
     }
+
+    pub async fn join_waiter(
+        &self,
+        admission: &RootAdmission,
+    ) -> (ReentryContext, RootAdmissionGuard) {
+        poll_fn(|cx| {
+            let mut calls = writer_calls();
+            for &(id, context) in &calls.waits {
+                if id == self.0.id
+                    && let Some(lease) = admission.lease(context)
+                {
+                    return Poll::Ready((context, lease));
+                }
+            }
+            // Register under the same lock used to publish waits, avoiding a lost wakeup.
+            calls.callbacks.insert(self.0, Some(cx.waker().clone()));
+            Poll::Pending
+        })
+        .await
+    }
 }
 
 impl Drop for WriterCallback {
     fn drop(&mut self) {
-        waiting_callbacks().remove(&self.0.callback);
+        writer_calls().callbacks.remove(&self.0);
     }
 }
 
@@ -384,8 +452,9 @@ impl Drop for WriterCallback {
 #[must_use]
 pub fn current_packet_writer() -> Option<u64> {
     let writer = ReentryContext::current()?.packet_writer?;
-    waiting_callbacks()
-        .contains(&writer.callback)
+    writer_calls()
+        .callbacks
+        .contains_key(&writer)
         .then_some(writer.id)
 }
 

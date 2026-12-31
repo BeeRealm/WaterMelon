@@ -524,13 +524,17 @@ impl JavaClient {
         }
     }
 
+    fn may_be_reentrant(&self) -> bool {
+        super::cannot_wait_for_writer(self.id, self.writer_in_transform.load(Ordering::Acquire))
+    }
+
     /// Sends chunks and reports a chunk as delivered once the writer confirms it.
     pub async fn send_chunks(&self, chunks: &[SyncChunk]) -> ChunkSendOutcome {
         let mut outcome = ChunkSendOutcome::default();
         // A handler calling back into this client cannot wait for its own writer. Checked
         // before `ChunkSend` and the encoding, which the retry would repeat. Unreported
         // chunks count as deferred.
-        if self.writer_in_transform.load(Ordering::Acquire) {
+        if self.may_be_reentrant() {
             return outcome;
         }
         let player = self.player.load_full();
@@ -1070,11 +1074,7 @@ impl JavaClient {
             // Stalled peer: never flushes -> Close anyway.
             let _ = tokio::time::timeout(
                 DISCONNECT_FLUSH_TIMEOUT,
-                self.send_and_wait(
-                    data,
-                    OutgoingPacket::flushed,
-                    self.writer_in_transform.load(Ordering::Acquire),
-                ),
+                self.send_and_wait(data, OutgoingPacket::flushed, self.may_be_reentrant()),
             )
             .await;
         }
@@ -1090,13 +1090,13 @@ impl JavaClient {
     /// Enqueues a packet and waits for the writer to write it into the `BufWriter`
     /// before the TCP flush. Returns `false` if enqueueing fails or the writer drops it.
     ///
-    /// If the writer is already running a `PacketSentEvent` handler when the send starts,
-    /// returns the enqueue result. A handler can still cancel the queued packet later.
+    /// A potentially reentrant send returns the enqueue result. A handler can still
+    /// cancel the queued packet later.
     pub async fn send_packet_now_data(&self, packet: Bytes) -> bool {
         self.send_and_wait(
             packet,
             OutgoingPacket::high_priority,
-            self.writer_in_transform.load(Ordering::Acquire),
+            self.may_be_reentrant(),
         )
         .await
     }
@@ -1119,13 +1119,17 @@ impl JavaClient {
         };
 
         let (completion_tx, completion_rx) = oneshot::channel();
-        if !self.queue_outgoing(
-            make(packet, completion_tx).with_transform(transform),
-            packet_len,
-        ) {
+        let wait = if reentrant {
+            None
+        } else {
+            super::WriterWait::begin(self.id)
+        };
+        let packet = make(packet, completion_tx)
+            .with_transform(transform)
+            .with_writer_wait(wait.clone());
+        if !self.queue_outgoing(packet, packet_len) {
             return false;
         }
-
         let written = wait_for_write(reentrant, completion_rx).await;
         if written.is_err() && !self.close_token.is_cancelled() {
             // The outgoing packet task dropped before confirming the write.

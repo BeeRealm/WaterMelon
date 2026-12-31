@@ -279,6 +279,7 @@ impl World {
                     .biome_sections
                     .write()
                     .unwrap_or_else(PoisonError::into_inner) = snapshot.biome_sections.clone();
+                existing.section.mark_biomes_changed();
                 *existing
                     .section
                     .random_tick_sections

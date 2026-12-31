@@ -345,7 +345,7 @@ impl DynEventHandler for WasmPluginEventHandler {
             let server = Arc::clone(server);
             let handler_id = self.handler_id;
             let plugin = Arc::clone(&self.plugin);
-            let packet_writer = pumpkin_core::net::bedrock::current_packet_writer();
+            let packet_writer = pumpkin_core::net::current_packet_writer();
             let result = self
                 .plugin
                 .store
