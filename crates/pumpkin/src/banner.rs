@@ -4,7 +4,7 @@ use std::{
 };
 
 use pumpkin_config::logging::LoggingConfig;
-use pumpkin_core::{FILE_ONLY_TARGET, GIT_HASH};
+use pumpkin_core::{FILE_ONLY_TARGET, git_hash};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_util::text::{
     TextComponent,
@@ -180,7 +180,7 @@ fn info_lines() -> [Vec<Span>; 6] {
             Span::plain(" v"),
             Span::colored(CARGO_PKG_VERSION, NamedColor::Green),
             Span::plain(" ("),
-            Span::colored(GIT_HASH, NamedColor::Blue),
+            Span::colored(git_hash(), NamedColor::Blue),
             Span::plain(")"),
         ],
         Vec::new(),

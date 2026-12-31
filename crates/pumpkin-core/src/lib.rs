@@ -69,8 +69,16 @@ mod test_support;
 pub mod update_checker;
 pub mod world;
 
-pub const GIT_HASH: &str = env!("GIT_HASH");
-pub const GIT_HASH_FULL: &str = env!("GIT_HASH_FULL");
+/// The executable supplies its revision so a new commit only invalidates the binary crate.
+pub static GIT_HASH_FULL: OnceLock<&'static str> = OnceLock::new();
+
+#[must_use]
+pub fn git_hash() -> &'static str {
+    GIT_HASH_FULL
+        .get()
+        .and_then(|hash| hash.get(..7))
+        .unwrap_or("unknown")
+}
 
 /// Log target for messages the console already shows in another form.
 pub const FILE_ONLY_TARGET: &str = "pumpkin_file_only";

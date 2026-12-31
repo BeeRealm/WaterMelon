@@ -288,7 +288,7 @@ impl CrashReport {
         format!(
             "{} (Commit: {}/{})",
             env!("CARGO_PKG_VERSION"),
-            env!("GIT_HASH"),
+            crate::git_hash(),
             profile
         )
     }

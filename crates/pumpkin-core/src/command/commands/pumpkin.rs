@@ -11,23 +11,18 @@ use crate::command::argument_builder::{ArgumentBuilder, command};
 use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
-use crate::{GIT_HASH, GIT_HASH_FULL};
+use crate::crash::CrashReport;
 
 const DESCRIPTION: &str = "Display information about WaterMelon.";
 const PERMISSION: &str = "watermelon:command.watermelon";
-const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 struct Executor;
 
 impl CommandExecutor for Executor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let locale = context.source.output.get_locale();
-        let profile = if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        };
-        let version_string = format!("{CARGO_PKG_VERSION} (Commit: {GIT_HASH}/{profile})");
+        let version_string = CrashReport::get_pumpkin_version();
+        let full_hash = crate::GIT_HASH_FULL.get().copied().unwrap_or("unknown");
         let mut msg = TextComponent::text("");
 
         let version_translation = get_translation_text(
@@ -38,7 +33,7 @@ impl CommandExecutor for Executor {
         msg = msg.add_child(
             TextComponent::text(version_translation.clone())
                 .hover_event(HoverEvent::show_text(TextComponent::text(format!(
-                    "Commit: {GIT_HASH_FULL}\n\nClick to copy version"
+                    "Commit: {full_hash}\n\nClick to copy version"
                 ))))
                 .click_event(ClickEvent::CopyToClipboard {
                     value: Cow::from(version_translation.replace('\n', "")),

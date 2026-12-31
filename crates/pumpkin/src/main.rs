@@ -75,6 +75,7 @@ async fn main() {
 }
 
 fn initialize_runtime() {
+    let _ = pumpkin_core::GIT_HASH_FULL.set(env!("GIT_HASH_FULL"));
     let _ = MAIN_THREAD.set(thread::current().id());
 
     // reqwest uses `rustls-no-provider`, so install AWS-LC before creating clients.
