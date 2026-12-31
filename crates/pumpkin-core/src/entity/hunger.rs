@@ -47,8 +47,11 @@ impl HungerManager {
             exhaustion -= EXHAUSTION_COST;
             if saturation > 0.0 {
                 saturation = (saturation - 1.0).max(0.0);
-            } else if difficulty != Difficulty::Peaceful {
-                level = level.saturating_sub(1);
+            } else if difficulty != Difficulty::Peaceful
+                && level > 0
+                && let Some(new_level) = player.food_level_after_event(level - 1)
+            {
+                level = new_level.min(MAX_FOOD);
             }
             needs_sync = true;
         }
@@ -109,6 +112,11 @@ impl HungerManager {
 
     pub fn eat(&self, player: &Player, food: u8, saturation: f32) {
         let new_level = self.level.load().saturating_add(food).min(MAX_FOOD);
+        let Some(new_level) = player.food_level_after_event(new_level) else {
+            player.send_health();
+            return;
+        };
+        let new_level = new_level.min(MAX_FOOD);
         let new_sat = (self.saturation.load() + saturation).clamp(0.0, f32::from(new_level));
 
         self.level.store(new_level);
@@ -187,6 +195,60 @@ impl NBTStorageInit for HungerManager {}
 #[cfg(test)]
 mod tests {
     use super::{HungerManager, MAX_FOOD};
+    use crate::{
+        entity::ai::test_support,
+        plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            api::events::entity::food_level_change::FoodLevelChangeEvent,
+        },
+        server::Server,
+    };
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::Difficulty;
+    use std::sync::Arc;
+
+    struct CancelFoodChanges;
+
+    impl EventRwHandler<FoodLevelChangeEvent> for CancelFoodChanges {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut FoodLevelChangeEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move { event.cancelled = true })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn food_level_listener_can_block_hunger_drain_and_eating()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.set_difficulty(Difficulty::Normal);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "HungerTest")?;
+        let hunger = &player.hunger_manager;
+        hunger.set_saturation(0.0);
+        hunger.set_exhaustion(5.0);
+        hunger.tick(&player);
+        assert_eq!(player.get_food_level(), MAX_FOOD - 1);
+
+        server
+            .plugin_manager
+            .register_blocking::<FoodLevelChangeEvent, _>(
+                Arc::new(CancelFoodChanges),
+                EventPriority::Highest,
+                None,
+            );
+        hunger.set_exhaustion(5.0);
+        hunger.tick(&player);
+        assert_eq!(player.get_food_level(), MAX_FOOD - 1);
+        hunger.eat(&player, 2, 0.4);
+        assert_eq!(player.get_food_level(), MAX_FOOD - 1);
+        assert_eq!(player.get_saturation(), 0.0);
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn saturation_amplifier_255_at_full_food_stays_at_max() {
