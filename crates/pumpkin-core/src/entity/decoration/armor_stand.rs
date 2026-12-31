@@ -152,6 +152,10 @@ impl ArmorStandEntity {
             current & !(bit_field as u8)
         };
         self.armor_stand_flags.store(new_value, Ordering::Relaxed);
+        self.living_entity.entity.set_synced_data(
+            pumpkin_data::tracked_data::armor_stand::DATA_CLIENT_FLAGS,
+            new_value,
+        );
         self.update_dimensions();
     }
 
@@ -331,6 +335,10 @@ impl EntityBase for ArmorStandEntity {
         }
 
         self.armor_stand_flags.store(flags, Ordering::Relaxed);
+        self.living_entity.entity.set_synced_data(
+            pumpkin_data::tracked_data::armor_stand::DATA_CLIENT_FLAGS,
+            flags,
+        );
         self.update_dimensions();
 
         if let Some(pose_tag) = nbt.get("Pose") {
@@ -461,6 +469,13 @@ impl EntityBase for ArmorStandEntity {
         }
 
         true
+    }
+
+    fn init_data_tracker(&self) {
+        self.living_entity.entity.set_synced_data(
+            pumpkin_data::tracked_data::armor_stand::DATA_CLIENT_FLAGS,
+            self.armor_stand_flags.load(Ordering::Relaxed),
+        );
     }
 
     fn get_gravity(&self) -> f64 {
