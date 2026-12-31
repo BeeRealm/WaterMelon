@@ -48,7 +48,10 @@ async fn direct_chunk_edit_sends_light_only_for_watched_chunks()
     // Only the neighbouring chunk has been sent. It receives light from the edit at (-1, 64, 40).
     for (marker, block, expected) in [(1, &Block::GLOWSTONE, 14), (2, &Block::AIR, 0)] {
         world.set_chunk_block_state(&source, BlockPos::new(15, 64, 8), block.default_state.id)?;
-        let changes = world.level.light_engine.drain_queued(&world.level);
+        let changes = world
+            .level
+            .light_engine
+            .drain_queued_with_changes(&world.level);
         world.flush_block_updates();
         world.send_light_changes(changes);
         assert!(client.try_send_packet(&CKeepAlive::new(marker)));

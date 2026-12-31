@@ -1794,7 +1794,10 @@ impl World {
         // Vanilla `ThreadedLevelLightEngine` drains on the light thread between ticks, so
         // random ticks and precipitation read light from the last tick's changes. One
         // tick-thread slice here; leftover lighting can lag a few ticks behind the blocks.
-        let light_changes = self.level.light_engine.drain_queued(&self.level);
+        let light_changes = self
+            .level
+            .light_engine
+            .drain_queued_with_changes(&self.level);
         let t_chunks = std::time::Instant::now();
         self.tick_chunks();
         let chunk_elapsed = t_chunks.elapsed();

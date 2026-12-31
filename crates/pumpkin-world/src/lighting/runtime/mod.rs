@@ -34,6 +34,15 @@ struct Increase {
     from_emission: bool,
 }
 
+impl Increase {
+    // Level zero cannot spread. A manual light write uses its layer's existing queue to
+    // notify watchers without changing the value or growing Level inside native plugins.
+    const SYNC_ONLY: Self = Self {
+        level: 0,
+        from_emission: false,
+    };
+}
+
 /// One propagation step for a popped queue entry.
 type Propagate<T> = fn(&DynamicLightEngine, &mut ChunkCursor, &BlockPos, T);
 
@@ -73,8 +82,6 @@ pub struct DynamicLightEngine {
     sky_increase: SegQueue<(BlockPos, Increase)>,
     /// Positions whose light has to be re-derived. Vanilla `LightEngine.blockNodesToCheck`
     nodes_to_check: SegQueue<BlockPos>,
-    /// Direct light writes (e.g. a plugin repairing a selection) bypass propagation.
-    direct_changes: Mutex<LightChanges>,
     /// Serialises the flood, and only the flood: two concurrent [`Self::drain_queued`]
     /// would ping-pong between the decrease and the increase loop and never settle.
     /// Holds [`Self::check_pending_nodes`]' set of seen positions, kept between drains so a
@@ -91,7 +98,6 @@ impl DynamicLightEngine {
             sky_decrease: SegQueue::new(),
             sky_increase: SegQueue::new(),
             nodes_to_check: SegQueue::new(),
-            direct_changes: Mutex::new(FxHashMap::with_hasher(FxBuildHasher)),
             propagate_lock: Mutex::new(FxHashSet::with_hasher(FxBuildHasher)),
         }
     }
@@ -169,14 +175,13 @@ impl DynamicLightEngine {
 
     /// Vanilla `LightEngine.runLightUpdates`. One budgeted slice per tick so a sky
     /// refill into newly loaded chunks cannot dump the leftover onto the first `setBlock`.
-    pub fn drain_queued(&self, level: &Arc<Level>) -> LightChanges {
+    pub fn drain_queued(&self, level: &Arc<Level>) {
+        self.drain_queued_with_changes(level);
+    }
+
+    /// Return the layers written in this slice for the server's light update packets.
+    pub fn drain_queued_with_changes(&self, level: &Arc<Level>) -> LightChanges {
         let mut cursor = ChunkCursor::new(level);
-        cursor.changes = std::mem::take(
-            &mut *self
-                .direct_changes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
         if !self.queues_empty() {
             let mut seen = self
                 .propagate_lock
@@ -217,6 +222,10 @@ impl DynamicLightEngine {
         block_light: bool,
     ) -> Option<(u8, BlockStateId)> {
         let (chunk, cell) = cursor.resolve(pos)?;
+        if entry.level == Increase::SYNC_ONLY.level {
+            record_change(&mut cursor.changes, pos, cell, block_light);
+            return None;
+        }
         let mut stored = if block_light {
             ChunkCursor::block_light_at(chunk, cell)?
         } else {
@@ -336,19 +345,19 @@ impl DynamicLightEngine {
         block_light: bool,
     ) -> Result<(), String> {
         let mut cursor = ChunkCursor::new(level);
-        let (cell, changed) = cursor
+        let changed = cursor
             .resolve(position)
             .and_then(|(chunk, cell)| {
                 ChunkCursor::write_light_at(chunk, cell, light_level, block_light)
-                    .map(|changed| (cell, changed))
             })
             .ok_or_else(|| "chunk not loaded or Y outside chunk height".to_string())?;
         if changed {
-            let mut changes = self
-                .direct_changes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            record_change(&mut changes, position, cell, block_light);
+            let queue = if block_light {
+                &self.block_increase
+            } else {
+                &self.sky_increase
+            };
+            queue.push((*position, Increase::SYNC_ONLY));
         }
         Ok(())
     }

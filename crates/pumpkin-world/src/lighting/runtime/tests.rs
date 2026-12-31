@@ -276,14 +276,14 @@ async fn direct_edits_relight_both_sides_of_a_chunk_border_on_place_and_undo() {
     ] {
         let old = chunk.set_block_absolute_y(15, source.0.y, 8, state);
         engine.on_block_change(source, old, state);
-        let changes = engine.drain_queued(&level);
+        let changes = engine.drain_queued_with_changes(&level);
         assert!(changes[&source.chunk_position()][section].sky);
         assert!(changes[&source.chunk_position()][section].block);
         assert!(changes[&beside.chunk_position()][section].block);
         settle(engine, &level);
         assert_eq!(engine.get_sky_light_level(&level, &below), sky);
         assert_eq!(engine.get_block_light_level(&level, &beside), Some(block));
-        assert!(engine.drain_queued(&level).is_empty());
+        assert!(engine.drain_queued_with_changes(&level).is_empty());
     }
 }
 
@@ -294,11 +294,11 @@ async fn manual_light_writes_coalesce_without_a_block_change() {
     let pos = BlockPos::new(4, SURFACE + 1, 4);
     engine.set_sky_light_level(&level, &pos, 15).unwrap();
     engine.set_block_light_level(&level, &pos, 7).unwrap();
-    let changes = engine.drain_queued(&level);
+    let changes = engine.drain_queued_with_changes(&level);
     let sections = &changes[&pos.chunk_position()];
     assert_eq!(sections.iter().filter(|s| s.sky && s.block).count(), 1);
     engine.set_block_light_level(&level, &pos, 7).unwrap();
-    assert!(engine.drain_queued(&level).is_empty());
+    assert!(engine.drain_queued_with_changes(&level).is_empty());
 }
 
 /// Places `state` at `pos` in a sunlit flat world and returns the settled level.
