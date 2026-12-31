@@ -1794,13 +1794,14 @@ impl World {
         // Vanilla `ThreadedLevelLightEngine` drains on the light thread between ticks, so
         // random ticks and precipitation read light from the last tick's changes. One
         // tick-thread slice here; leftover lighting can lag a few ticks behind the blocks.
-        self.level.light_engine.drain_queued(&self.level);
+        let light_changes = self.level.light_engine.drain_queued(&self.level);
         let t_chunks = std::time::Instant::now();
         self.tick_chunks();
         let chunk_elapsed = t_chunks.elapsed();
         // After player packets and scheduled ticks, before entities, like vanilla: a block
         // placed by a packet is already there when an event queued last tick runs.
         self.flush_block_updates();
+        self.send_light_changes(light_changes);
         self.flush_synced_block_events();
         self.handling_tick.store(false, Ordering::Relaxed);
 
@@ -2240,7 +2241,6 @@ impl World {
             .any(|player| matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)));
 
         // TODO: only send packet to players who have the chunks loaded
-        // TODO: Send light updates to update the wire directly next to a broken block
         for updates in changes.chunk_by(|a, b| section_key(a) == section_key(b)) {
             let section = chunk_section_from_pos(&updates[0].0);
             let chunk_pos = Vector2::new(section.x, section.z);
@@ -5421,7 +5421,11 @@ impl World {
                     self.send_block_updated(position, replaced_block_state_id, current);
                 }
                 self.update_block_neighbors(position, replaced_block_state_id, current, flags);
-                self.update_block_lighting(position, replaced_block_state_id, current);
+                self.level.light_engine.on_block_change(
+                    *position,
+                    replaced_block_state_id,
+                    current,
+                );
                 if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) || block_moved {
                     self.update_neighbour_for_output_signal(position, old_block);
                 }
@@ -5489,25 +5493,10 @@ impl World {
             self.update_poi(position, replaced_block_state_id, block_state_id);
         }
 
-        self.update_block_lighting(position, replaced_block_state_id, block_state_id);
+        self.level
+            .light_engine
+            .on_block_change(*position, replaced_block_state_id, block_state_id);
         replaced_block_state_id
-    }
-
-    fn update_block_lighting(
-        &self,
-        position: &BlockPos,
-        previous: BlockStateId,
-        current: BlockStateId,
-    ) {
-        // Redstone re-routing, fences connecting, leaves updating their distance: most
-        // block changes leave every light property alone and never reach the engine.
-        let old_state = previous.to_state();
-        let new_state = current.to_state();
-        if pumpkin_world::lighting::LightEngine::has_different_light_properties(
-            old_state, new_state,
-        ) {
-            self.level.light_engine.update_lighting_at(*position);
-        }
     }
 
     /// Runs the placed callbacks for a block and its fluid, like vanilla `BlockState.onPlace`.

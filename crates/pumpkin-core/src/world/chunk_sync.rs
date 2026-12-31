@@ -19,16 +19,19 @@ use pumpkin_data::BlockStateId;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
+use pumpkin_world::chunk::io::Dirtiable;
 use pumpkin_world::chunk::palette::{BiomePalette, BlockPalette};
 use pumpkin_world::chunk::{
     ChunkData, ChunkHeightmaps, ChunkLight, ChunkSections, RandomTickMaskBits,
     RandomTickSectionCache,
 };
 use pumpkin_world::level::SyncChunk;
+use pumpkin_world::lighting::runtime::LightChanges;
 use pumpkin_world::tick::scheduler::ChunkTickScheduler;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::net::ClientPlatform;
+use crate::net::java::chunk_data::light::changed_light_packet;
 use crate::world::{BlockFlags, World};
 
 /// Options controlling how [`World::restore_chunks_with_options`] restores snapshots.
@@ -83,6 +86,77 @@ pub struct ChunkSnapshot {
 }
 
 impl World {
+    /// Direct plugin edit with chunk-local X/Z and absolute Y. Skip physics and drops,
+    /// but keep heightmaps, lighting and client updates in sync.
+    pub fn set_chunk_block_state(
+        &self,
+        chunk: &ChunkData,
+        local: BlockPos,
+        state: BlockStateId,
+    ) -> Result<(), &'static str> {
+        let size = BlockPalette::SIZE as i32;
+        let p = local.0;
+        if !(0..size).contains(&p.x)
+            || !(0..size).contains(&p.z)
+            || p.y < chunk.section.min_y
+            || p.y >= chunk.section.min_y + chunk.section.count as i32 * size
+        {
+            return Err("Block outside chunk");
+        }
+        let previous = chunk.set_block_absolute_y(p.x as usize, p.y, p.z as usize, state);
+        if previous != state {
+            chunk.mark_dirty(true);
+            let pos = BlockPos::new(chunk.x * size + p.x, p.y, chunk.z * size + p.z);
+            self.level
+                .light_engine
+                .on_block_change(pos, previous, state);
+            self.register_block_change(pos, state);
+        }
+        Ok(())
+    }
+
+    /// Send each changed column once after this tick's block packets, including propagation
+    /// across chunk borders and any work left over from earlier ticks.
+    pub(super) fn send_light_changes(&self, changes: LightChanges) {
+        if changes.is_empty() {
+            return;
+        }
+        let players = self.players.load();
+        for (pos, sections) in changes {
+            let mut watchers = players
+                .iter()
+                .filter(|player| {
+                    matches!(player.client.as_ref(), ClientPlatform::Java(_))
+                        && player
+                            .watched_section
+                            .load()
+                            .is_within_distance(pos.x, pos.y)
+                        && player
+                            .chunk_sender
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .is_chunk_sent(&pos)
+                })
+                .peekable();
+            if watchers.peek().is_none() {
+                continue;
+            }
+            let Some(chunk) = self
+                .level
+                .loaded_chunks
+                .get(&pos)
+                .map(|c| c.value().clone())
+            else {
+                continue;
+            };
+            if let Some(packet) =
+                changed_light_packet(&chunk, &sections, self.dimension.has_skylight)
+            {
+                Self::broadcast_java_players(&packet, watchers);
+            }
+        }
+    }
+
     /// Resends a single loaded chunk to all Java players currently watching it.
     ///
     /// Returns the total number of chunk sends dispatched across players.

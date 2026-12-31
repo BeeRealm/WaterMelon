@@ -1,6 +1,78 @@
 mod late_peaceful_tests;
 mod tnt_bench;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_chunk_edit_sends_light_only_for_watched_chunks()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use pumpkin_data::{dimension::Dimension, packet::CURRENT_MC_VERSION};
+    use pumpkin_protocol::{
+        MultiVersionJavaPacket, ServerPacket,
+        java::{
+            client::play::{CKeepAlive, CLightUpdate},
+            packet_decoder::TCPNetworkDecoder,
+        },
+    };
+    use pumpkin_world::{
+        chunk::{ChunkData, format::LightContainer},
+        cylindrical_chunk_iterator::Cylindrical,
+    };
+
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (viewer, peer) = test_support::java_sound_recipient(&server, &world, "LightViewer")?;
+    let client = viewer.client.java().ok_or("missing Java client")?;
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let source = ChunkData::empty_sync(-1, 2);
+    let neighbor = ChunkData::empty_sync(0, 2);
+    for chunk in [&source, &neighbor] {
+        let mut light = chunk.light_engine.lock().unwrap();
+        light.sky_light = vec![LightContainer::Empty(15); chunk.section.count].into_boxed_slice();
+        light.block_light = vec![LightContainer::Empty(0); chunk.section.count].into_boxed_slice();
+        drop(light);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(chunk.x, chunk.z), chunk.clone());
+    }
+    let watched = Vector2::new(0, 2);
+    viewer.watched_section.store(Cylindrical::new(
+        watched,
+        std::num::NonZeroU8::new(8).ok_or("view distance")?,
+    ));
+    viewer
+        .chunk_sender
+        .lock()
+        .unwrap()
+        .mark_sent_out_of_band(watched);
+    // Only the neighbouring chunk has been sent. It receives light from the edit at (-1, 64, 40).
+    for (marker, block, expected) in [(1, &Block::GLOWSTONE, 14), (2, &Block::AIR, 0)] {
+        world.set_chunk_block_state(&source, BlockPos::new(15, 64, 8), block.default_state.id)?;
+        let changes = world.level.light_engine.drain_queued(&world.level);
+        world.flush_block_updates();
+        world.send_light_changes(changes);
+        assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+        let packets = test_support::read_java_packets_through_marker(
+            &mut decoder,
+            CURRENT_MC_VERSION,
+            marker,
+        )
+        .await?;
+        let mut updates = packets
+            .iter()
+            .filter(|p| p.id == CLightUpdate::to_id(CURRENT_MC_VERSION));
+        let packet = updates.next().ok_or("missing light update")?;
+        assert!(updates.next().is_none());
+        let update = CLightUpdate::read(&mut packet.payload.as_ref(), &CURRENT_MC_VERSION)?;
+        assert_eq!((update.chunk_x.0, update.chunk_z.0), (0, 2));
+        let data = update.light_data;
+        // The source sits at the bottom of section 8. Its light also reaches section 7.
+        assert_eq!(data.block_light_mask.as_u64(), (1 << 8) | (1 << 9));
+        assert_eq!(data.block_light_arrays[1][8 * 8] & 15, expected);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn std::error::Error>>
 {

@@ -8,6 +8,7 @@ use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::format::LightContainer;
 use pumpkin_world::chunk::{ChunkData, ChunkLight};
 use pumpkin_world::level::SyncChunk;
+use pumpkin_world::lighting::runtime::ChangedLightSection;
 use rustc_hash::FxBuildHasher;
 use std::io::Write;
 
@@ -41,6 +42,45 @@ pub fn light_data_from_chunk(
 }
 
 pub type LoadedChunks = DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>;
+
+/// Unlike a full chunk, an omitted layer in a light update leaves the client's copy intact.
+pub(crate) fn changed_light_packet(
+    chunk: &ChunkData,
+    changes: &[ChangedLightSection],
+    has_skylight: bool,
+) -> Option<CLightUpdate> {
+    let light = chunk
+        .light_engine
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut sky = LayerMasks::default();
+    let mut block = LayerMasks::default();
+    for (index, change) in changes.iter().enumerate() {
+        if has_skylight
+            && change.sky
+            && let Some(layer) = light.sky_light.get(index)
+        {
+            sky.section(index + 1, layer);
+        }
+        if change.block
+            && let Some(layer) = light.block_light.get(index)
+        {
+            block.section(index + 1, layer);
+        }
+    }
+    if sky.arrays.is_empty()
+        && sky.empty_mask.count_ones() == 0
+        && block.arrays.is_empty()
+        && block.empty_mask.count_ones() == 0
+    {
+        return None;
+    }
+    Some(CLightUpdate::new(
+        VarInt(chunk.x),
+        VarInt(chunk.z),
+        light_layers(sky, block),
+    ))
+}
 
 // LayerLightSectionStorage allocates the 3x3x3 neighbourhood of each non-air section.
 // A neighbour arriving first can allocate a dark layer before this column is enabled.
@@ -103,6 +143,10 @@ fn light_data<'a, A: From<&'a [u8]>>(
 ) -> LightData<A> {
     let sky = sky_light_masks(&light.sky_light, has_skylight, occupied);
     let block = block_light_masks(&light.block_light);
+    light_layers(sky, block)
+}
+
+fn light_layers<'a, A: From<&'a [u8]>>(sky: LayerMasks<'a>, block: LayerMasks<'a>) -> LightData<A> {
     LightData {
         trust_edges: true,
         sky_light_mask: sky.mask,
@@ -202,6 +246,45 @@ mod tests {
 
     fn column(f: impl Fn(usize) -> LightContainer) -> Vec<LightContainer> {
         (0..24).map(f).collect()
+    }
+
+    #[test]
+    fn light_delta_clears_only_changed_layers_and_restores_open_sky()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_protocol::{ClientPacket, ServerPacket};
+        let chunk = ChunkData::empty(-1, 2);
+        let mut light = chunk.light_engine.lock().unwrap();
+        light.sky_light = vec![LightContainer::Empty(15); 64].into_boxed_slice();
+        light.block_light = vec![LightContainer::Empty(0); 64].into_boxed_slice();
+        light.block_light[0] = LightContainer::Empty(9);
+        drop(light);
+        let mut changes = vec![ChangedLightSection::default(); 64];
+        changes[63].sky = true;
+        assert!(changed_light_packet(&chunk, &changes, false).is_none());
+        changes[0].block = true;
+        changes[2].block = true;
+        let version = JavaMinecraftVersion::V_26_4;
+        for sky in [true, false] {
+            let packet = changed_light_packet(&chunk, &changes, sky).ok_or("missing update")?;
+            let mut bytes = Vec::new();
+            packet.write_packet_data(&mut bytes, &version)?;
+            let mut input = bytes.as_slice();
+            let update = CLightUpdate::read(&mut input, &version)?;
+            assert!(input.is_empty());
+            assert_eq!((update.chunk_x.0, update.chunk_z.0), (-1, 2));
+            let data = update.light_data;
+            assert_eq!(data.sky_light_mask.get_bit(64), sky);
+            assert_eq!(data.sky_light_mask.count_ones(), u32::from(sky));
+            assert_eq!(data.empty_sky_light_mask.count_ones(), 0);
+            assert!(data.sky_light_arrays.iter().flatten().all(|&b| b == 0xff));
+            assert_eq!(data.block_light_mask.as_u64(), 2);
+            assert_eq!(data.empty_block_light_mask.as_u64(), 8);
+            assert_eq!(
+                data.block_light_arrays[0],
+                [0x99; LightContainer::ARRAY_SIZE]
+            );
+        }
+        Ok(())
     }
 
     #[test]

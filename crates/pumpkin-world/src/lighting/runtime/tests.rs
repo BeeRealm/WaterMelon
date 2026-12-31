@@ -255,6 +255,52 @@ fn settle(engine: &DynamicLightEngine, level: &Arc<Level>) {
     );
 }
 
+#[tokio::test]
+async fn direct_edits_relight_both_sides_of_a_chunk_border_on_place_and_undo() {
+    let (level, _dir) = level_with(&[(-1, 0), (0, 0)]);
+    let engine = &level.light_engine;
+    let source = BlockPos::new(-1, SURFACE + 3, 8);
+    let beside = BlockPos::new(0, SURFACE + 3, 8);
+    let below = BlockPos::new(-1, SURFACE + 2, 8);
+    let chunk = level
+        .loaded_chunks
+        .get(&source.chunk_position())
+        .unwrap()
+        .clone();
+    open_sky(&chunk);
+    open_sky(&level.loaded_chunks.get(&beside.chunk_position()).unwrap());
+    let section = ((source.0.y - chunk.section.min_y) / 16) as usize;
+    for (state, sky, block) in [
+        (Block::GLOWSTONE.default_state.id, 14, 14),
+        (Block::AIR.default_state.id, 15, 0),
+    ] {
+        let old = chunk.set_block_absolute_y(15, source.0.y, 8, state);
+        engine.on_block_change(source, old, state);
+        let changes = engine.drain_queued(&level);
+        assert!(changes[&source.chunk_position()][section].sky);
+        assert!(changes[&source.chunk_position()][section].block);
+        assert!(changes[&beside.chunk_position()][section].block);
+        settle(engine, &level);
+        assert_eq!(engine.get_sky_light_level(&level, &below), sky);
+        assert_eq!(engine.get_block_light_level(&level, &beside), Some(block));
+        assert!(engine.drain_queued(&level).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn manual_light_writes_coalesce_without_a_block_change() {
+    let (level, _dir) = level_with(&[(0, 0)]);
+    let engine = &level.light_engine;
+    let pos = BlockPos::new(4, SURFACE + 1, 4);
+    engine.set_sky_light_level(&level, &pos, 15).unwrap();
+    engine.set_block_light_level(&level, &pos, 7).unwrap();
+    let changes = engine.drain_queued(&level);
+    let sections = &changes[&pos.chunk_position()];
+    assert_eq!(sections.iter().filter(|s| s.sky && s.block).count(), 1);
+    engine.set_block_light_level(&level, &pos, 7).unwrap();
+    assert!(engine.drain_queued(&level).is_empty());
+}
+
 /// Places `state` at `pos` in a sunlit flat world and returns the settled level.
 fn place_in_open_sky(
     pos: BlockPos,

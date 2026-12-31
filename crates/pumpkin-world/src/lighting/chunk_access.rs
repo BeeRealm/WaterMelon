@@ -5,6 +5,7 @@ use crate::chunk::io::Dirtiable;
 use crate::chunk::palette::BlockPalette;
 use crate::level::Level;
 use crate::lighting::engine::LightProvider;
+use crate::lighting::runtime::{LightChanges, record_change};
 use pumpkin_data::BlockStateId;
 use pumpkin_data::{Block, BlockDirection};
 use pumpkin_util::math::position::BlockPos;
@@ -46,15 +47,17 @@ type ChunkMemo = Option<(Vector2<i32>, Option<Arc<ChunkData>>)>;
 /// Holds `Arc<ChunkData>`, not a `DashMap` guard (deadlock vs waiting writers).
 pub(super) struct ChunkCursor<'a> {
     pub(super) level: &'a Level,
+    pub(super) changes: LightChanges,
     /// Vanilla `LightEngine.getChunk` keeps the last two chunks: a flood along a border
     /// alternates between two, and a single slot would miss on every step. Most recent first.
     memo: [ChunkMemo; 2],
 }
 
 impl<'a> ChunkCursor<'a> {
-    pub(super) const fn new(level: &'a Level) -> Self {
+    pub(super) fn new(level: &'a Level) -> Self {
         Self {
             level,
+            changes: LightChanges::default(),
             memo: [None, None],
         }
     }
@@ -105,14 +108,20 @@ impl<'a> ChunkCursor<'a> {
             })
     }
 
-    pub(super) fn set_sky_light(&mut self, pos: &BlockPos, light_level: u8) -> bool {
-        self.resolve(pos)
-            .is_some_and(|(chunk, cell)| Self::write_light_at(chunk, cell, light_level, false))
+    pub(super) fn set_sky_light(&mut self, pos: &BlockPos, light_level: u8) {
+        self.set_light(pos, light_level, false);
     }
 
-    pub(super) fn set_block_light(&mut self, pos: &BlockPos, light_level: u8) -> bool {
-        self.resolve(pos)
-            .is_some_and(|(chunk, cell)| Self::write_light_at(chunk, cell, light_level, true))
+    pub(super) fn set_block_light(&mut self, pos: &BlockPos, light_level: u8) {
+        self.set_light(pos, light_level, true);
+    }
+
+    fn set_light(&mut self, pos: &BlockPos, light_level: u8, block_light: bool) {
+        if let Some((chunk, cell)) = self.resolve(pos)
+            && Self::write_light_at(chunk, cell, light_level, block_light) == Some(true)
+        {
+            record_change(&mut self.changes, pos, cell, block_light);
+        }
     }
 
     pub(super) fn block_state_at(
@@ -180,12 +189,13 @@ impl<'a> ChunkCursor<'a> {
             .map(|section| section.get(local_x, y_in_section, local_z))
     }
 
+    /// `None` outside storage, otherwise whether the light actually changed.
     pub(super) fn write_light_at(
         chunk: &ChunkData,
         cell: VerticalInChunk,
         light_level: u8,
         block_light: bool,
-    ) -> bool {
+    ) -> Option<bool> {
         let VerticalInChunk::Inside {
             section_index,
             y_in_section,
@@ -193,7 +203,7 @@ impl<'a> ChunkCursor<'a> {
             local_z,
         } = cell
         else {
-            return false;
+            return None;
         };
         let mut light_engine = chunk
             .light_engine
@@ -204,9 +214,10 @@ impl<'a> ChunkCursor<'a> {
         } else {
             &mut light_engine.sky_light
         };
-        let Some(section) = sections.get_mut(section_index) else {
-            return false;
-        };
+        let section = sections.get_mut(section_index)?;
+        if section.get(local_x, y_in_section, local_z) == light_level {
+            return Some(false);
+        }
         section.set(local_x, y_in_section, local_z, light_level);
         chunk.section.mark_content_changed();
         drop(light_engine);
@@ -214,7 +225,7 @@ impl<'a> ChunkCursor<'a> {
         if !chunk.is_dirty() {
             chunk.mark_dirty(true);
         }
-        true
+        Some(true)
     }
 
     /// One light lock for a decrease step. `decide` gets the stored level and the block,

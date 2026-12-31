@@ -285,15 +285,11 @@ impl ChunkHandle {
     pub fn set_block_state(&self, pos: BlockPos, state: u16) -> HostResult<()> {
         let chunk_data = self.loaded_data()?;
         let state = BlockStateId::new(state).ok_or("Invalid BlockStateId")?;
-        let replaced =
-            chunk_data.set_block_absolute_y(pos.x as usize, pos.y, pos.z as usize, state);
-        if replaced != state {
-            chunk_data.mark_dirty(true);
-            let absolute_pos =
-                InternalBlockPos::new(chunk_data.x * 16 + pos.x, pos.y, chunk_data.z * 16 + pos.z);
-            self.0.0.register_block_change(absolute_pos, state);
-        }
-        Ok(())
+        self.0.0.set_chunk_block_state(
+            &chunk_data,
+            InternalBlockPos::new(pos.x, pos.y, pos.z),
+            state,
+        )
     }
 
     /// Gets the block at the specified position relative to the chunk.
