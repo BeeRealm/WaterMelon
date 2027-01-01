@@ -22,4 +22,5 @@ jobs:
         with:
           cache-on-failure: true
       - name: Verify Java chunk snapshots, block entities and direct plugin writes
-        run: cargo test --locked -p pumpkin-core --lib -- --test-threads=2 net::java::chunk_data:: net::chunk_sender::tests:: block::entities::test:: world::tests::direct_chunk_edit
+        run: |
+          cargo test --locked -p pumpkin-core --lib -- --test-threads=2 net::java::chunk_data:: net::chunk_sender::tests:: block::entities::test:: world::tests::direct_chunk_edit
