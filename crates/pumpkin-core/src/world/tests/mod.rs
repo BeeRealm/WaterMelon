@@ -37,6 +37,14 @@ async fn direct_chunk_edit_keeps_portal_entities_in_join_snapshot()
     world.set_chunk_block_state(&chunk, local, Block::AIR.default_state.id)?;
     assert!(world.get_block_entity(&pos).is_none());
     assert!(snapshot().is_none());
+
+    // Strict placement also skips the block's placement callback.
+    world.set_block_state(
+        &pos,
+        Block::END_PORTAL.default_state.id,
+        super::BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | super::BlockFlags::UPDATE_KNOWN_SHAPE,
+    );
+    assert_eq!(snapshot(), Some(saved));
     Ok(())
 }
 
