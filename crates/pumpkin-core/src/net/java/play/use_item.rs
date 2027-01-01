@@ -358,18 +358,19 @@ impl JavaClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support;
+    use crate::entity::{ai::test_support, player::InboundPacket};
     use pumpkin_data::{dimension::Dimension, packet::CURRENT_MC_VERSION};
     use pumpkin_protocol::{ClientPacket, RawPacket};
     use pumpkin_world::chunk::ChunkData;
 
-    fn packet<T: ClientPacket>(value: &T) -> Result<RawPacket, Box<dyn std::error::Error>> {
+    fn packet<T: ClientPacket>(value: &T) -> Result<InboundPacket, Box<dyn std::error::Error>> {
         let mut data = Vec::new();
         value.write_packet_data(&mut data, &CURRENT_MC_VERSION)?;
-        Ok(RawPacket {
+        let packet = RawPacket {
             id: T::to_id(CURRENT_MC_VERSION),
             payload: data.into(),
-        })
+        };
+        Ok(InboundPacket::new(packet, 0))
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
