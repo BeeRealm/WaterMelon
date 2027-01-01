@@ -6919,65 +6919,74 @@ impl World {
                 return;
             }
             pending.insert(block_pos, nbt.clone());
-            chunk
-                .block_entity_snapshot_revision
-                .fetch_add(1, Ordering::Release);
-            chunk.mark_dirty(true);
-            self.pending_block_entity_migrations.push(chunk_pos);
+            self.mark_block_entity_stored(chunk, block_pos);
         });
     }
 
+    fn mark_block_entity_stored(&self, chunk: &ChunkData, block_pos: BlockPos) {
+        chunk
+            .block_entity_snapshot_revision
+            .fetch_add(1, Ordering::Release);
+        chunk.mark_dirty(true);
+        self.pending_block_entity_migrations
+            .push(block_pos.chunk_position());
+    }
+
     pub fn remove_block_entity(&self, block_pos: &BlockPos) {
-        let chunk_pos = block_pos.chunk_position();
-        let remove_live = || {
-            let detached = self
-                .block_entities
-                .get_mut(&chunk_pos)
-                .and_then(|mut live| {
-                    let removed = live.remove(block_pos);
-                    if removed.as_ref().is_some_and(|entity| entity.is_ticking()) {
-                        self.untrack_ticking_block_entity(chunk_pos, block_pos);
-                    }
-                    removed
-                });
-            if detached.is_some() {
-                self.block_entities
-                    .remove_if(&chunk_pos, |_, entities| entities.is_empty());
-            }
-            detached
-        };
-        // The NBT copy also serves lazy loading; leaving it revives removed entities.
         let detached = self
             .level
-            .read_chunk_sync(&chunk_pos, |chunk| {
-                let mut pending = chunk
-                    .pending_block_entities
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let removed = remove_live();
-                let removed_pending = pending.remove(block_pos).is_some();
+            .read_chunk_sync(&block_pos.chunk_position(), |chunk| {
+                self.detach_block_entity(block_pos, Some(chunk))
+            })
+            .unwrap_or_else(|| self.detach_block_entity(block_pos, None));
+        if let Some(entity) = detached {
+            entity.set_removed(self);
+        }
+        self.moving_blocks.untrack(block_pos);
+    }
+
+    fn detach_block_entity(
+        &self,
+        block_pos: &BlockPos,
+        chunk: Option<&ChunkData>,
+    ) -> Option<Arc<dyn BlockEntity>> {
+        let chunk_pos = block_pos.chunk_position();
+        // The NBT copy also serves lazy loading; leaving it revives removed entities.
+        let mut pending = chunk.map(|chunk| {
+            chunk
+                .pending_block_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        let detached = self
+            .block_entities
+            .get_mut(&chunk_pos)
+            .and_then(|mut live| {
+                let removed = live.remove(block_pos);
+                if removed.as_ref().is_some_and(|entity| entity.is_ticking()) {
+                    self.untrack_ticking_block_entity(chunk_pos, block_pos);
+                }
+                removed
+            });
+        if detached.is_some() {
+            self.block_entities
+                .remove_if(&chunk_pos, |_, entities| entities.is_empty());
+        }
+        let removed_pending = pending
+            .as_mut()
+            .is_some_and(|map| map.remove(block_pos).is_some());
+        if removed_pending || detached.is_some() {
+            self.custom_block_entity_data.remove(block_pos);
+            if let Some(chunk) = chunk {
                 if removed_pending {
                     chunk
                         .block_entity_snapshot_revision
                         .fetch_add(1, Ordering::Release);
                 }
-                if removed.is_some() || removed_pending {
-                    self.custom_block_entity_data.remove(block_pos);
-                    chunk.mark_dirty(true);
-                }
-                removed
-            })
-            .unwrap_or_else(|| {
-                let removed = remove_live();
-                if removed.is_some() {
-                    self.custom_block_entity_data.remove(block_pos);
-                }
-                removed
-            });
-        if let Some(entity) = detached {
-            entity.set_removed(self);
+                chunk.mark_dirty(true);
+            }
         }
-        self.moving_blocks.untrack(block_pos);
+        detached
     }
 
     fn index_test_instance_pois(&self, chunk_pos: Vector2<i32>) {

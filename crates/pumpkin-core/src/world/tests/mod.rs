@@ -1,6 +1,53 @@
 mod late_peaceful_tests;
 mod tnt_bench;
 
+#[tokio::test]
+async fn direct_chunk_edit_keeps_portal_entities_in_join_snapshot()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_world::chunk::ChunkData;
+
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let chunk = ChunkData::empty_sync(1, -1);
+    let pos = BlockPos::new(22, 95, -1);
+    let local = BlockPos::new(6, 95, 15);
+    world
+        .level
+        .loaded_chunks
+        .insert(pos.chunk_position(), chunk.clone());
+
+    world.set_chunk_block_state(&chunk, local, Block::END_PORTAL.default_state.id)?;
+    // A rejoining player gets the chunk snapshot even before the next autosave.
+    let snapshot = || {
+        chunk
+            .pending_block_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&pos)
+            .cloned()
+    };
+    let saved = snapshot().ok_or("missing portal in chunk snapshot")?;
+    assert_eq!(saved.get_string("id"), Some("minecraft:end_portal"));
+    let entity = world
+        .get_block_entity(&pos)
+        .ok_or("missing portal entity")?;
+    assert_eq!(entity.get_position(), pos);
+
+    world.set_chunk_block_state(&chunk, local, Block::AIR.default_state.id)?;
+    assert!(world.get_block_entity(&pos).is_none());
+    assert!(snapshot().is_none());
+
+    // Strict placement also skips the block's placement callback.
+    world.set_block_state(
+        &pos,
+        Block::END_PORTAL.default_state.id,
+        super::BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | super::BlockFlags::UPDATE_KNOWN_SHAPE,
+    );
+    assert_eq!(snapshot(), Some(saved));
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn direct_chunk_edit_sends_light_only_for_watched_chunks()
 -> Result<(), Box<dyn std::error::Error>> {

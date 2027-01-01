@@ -10,12 +10,13 @@
 //!   batches block updates per chunk section using `CMultiBlockUpdate` (Java) and
 //!   `CUpdateBlock` (Bedrock) for watching players.
 
+use std::collections::hash_map::Entry;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use arc_swap::ArcSwapOption;
 use pumpkin_data::chunk::ChunkStatus;
-use pumpkin_data::BlockStateId;
+use pumpkin_data::{Block, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
@@ -30,9 +31,10 @@ use pumpkin_world::lighting::runtime::LightChanges;
 use pumpkin_world::tick::scheduler::ChunkTickScheduler;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::block::entities::create_block_entity_for_state;
 use crate::net::ClientPlatform;
 use crate::net::java::chunk_data::light::changed_light_packet;
-use crate::world::{BlockFlags, World};
+use crate::world::{BlockFlags, World, block_entity_nbt};
 
 /// Options controlling how [`World::restore_chunks_with_options`] restores snapshots.
 #[derive(Clone, Copy, Debug)]
@@ -87,7 +89,7 @@ pub struct ChunkSnapshot {
 
 impl World {
     /// Direct plugin edit with chunk-local X/Z and absolute Y. Skip physics and drops,
-    /// but keep heightmaps, lighting and client updates in sync.
+    /// but keep block entities, heightmaps, lighting and client updates in sync.
     pub fn set_chunk_block_state(
         &self,
         chunk: &ChunkData,
@@ -103,10 +105,39 @@ impl World {
         {
             return Err("Block outside chunk");
         }
-        let previous = chunk.set_block_absolute_y(p.x as usize, p.y, p.z as usize, state);
+        let pos = BlockPos::new(chunk.x * size + p.x, p.y, chunk.z * size + p.z);
+        let new = state.to_block();
+        let mut detached = None;
+        let previous = chunk
+            .set_block_absolute_y_if(p.x as usize, p.y, p.z as usize, state, |previous| {
+                let old = previous.to_block();
+                if old.has_block_entity() && old.block_entity_type != new.block_entity_type {
+                    detached = self.detach_block_entity(&pos, Some(chunk));
+                }
+                // Direct edits skip placement callbacks. Even an empty End portal tag
+                // needs a position and type in the next full chunk sent to a player.
+                if new.has_block_entity() && new != &Block::MOVING_PISTON {
+                    let mut pending = chunk
+                        .pending_block_entities
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if let Entry::Vacant(entry) = pending.entry(pos)
+                        && self.get_live_block_entity(&pos).is_none()
+                        && let Some(entity) = create_block_entity_for_state(state, pos)
+                    {
+                        entry.insert(block_entity_nbt(entity.as_ref()));
+                        self.mark_block_entity_stored(chunk, pos);
+                    }
+                }
+                true
+            })
+            .ok_or("Block outside chunk")?;
+        if let Some(entity) = detached {
+            self.moving_blocks.untrack(&pos);
+            entity.set_removed(self);
+        }
         if previous != state {
             chunk.mark_dirty(true);
-            let pos = BlockPos::new(chunk.x * size + p.x, p.y, chunk.z * size + p.z);
             self.level
                 .light_engine
                 .on_block_change(pos, previous, state);

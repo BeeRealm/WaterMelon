@@ -13,16 +13,6 @@ impl EndPortalBlockEntity {
     pub const fn new(position: BlockPos) -> Self {
         Self { position }
     }
-
-    #[must_use]
-    pub fn create_nbt(position: BlockPos) -> NbtCompound {
-        let mut nbt = NbtCompound::new();
-        nbt.put_string("id", Self::ID.to_string());
-        nbt.put_int("x", position.0.x);
-        nbt.put_int("y", position.0.y);
-        nbt.put_int("z", position.0.z);
-        nbt
-    }
 }
 
 impl BlockEntity for EndPortalBlockEntity {
@@ -49,6 +39,14 @@ impl BlockEntity for EndPortalBlockEntity {
     }
 
     fn write_nbt(&self, _nbt: &mut NbtCompound) {}
+
+    fn chunk_data_nbt(&self) -> Option<NbtCompound> {
+        Some(NbtCompound::new())
+    }
+
+    fn update_packet_nbt(&self) -> Option<NbtCompound> {
+        None
+    }
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
