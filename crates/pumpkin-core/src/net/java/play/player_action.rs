@@ -288,3 +288,76 @@ impl JavaClient {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, ItemStack, Server};
+    use crate::entity::ai::test_support;
+    use crate::plugin::api::events::player::player_drop_item::PlayerDropItemEvent;
+    use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
+    use pumpkin_data::item::Item;
+    use pumpkin_data::packet::{CURRENT_MC_VERSION, clientbound::play::CONTAINER_SET_SLOT};
+    use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
+    use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
+    use pumpkin_protocol::ser::NetworkReadExt;
+
+    struct CancelDrop;
+
+    impl EventRwHandler<PlayerDropItemEvent> for CancelDrop {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerDropItemEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move { event.cancelled = true })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_drop_resends_unchanged_hotbar_slot() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "Dropper")?;
+        server
+            .plugin_manager
+            .register_blocking(Arc::new(CancelDrop), EventPriority::Normal, None);
+        let client = player.client.java().ok_or("missing Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        player.inventory().set_selected_slot(4);
+        let clock = ItemStack::new(1, &Item::CLOCK);
+        player.inventory().set_held_item(clock.clone());
+        player
+            .screen_handler_sync_handler
+            .store_player(player.clone());
+        player.on_screen_handler_opened(&player.player_screen_handler);
+        assert!(client.try_send_packet(&CKeepAlive::new(1)));
+        test_support::read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 1).await?;
+
+        for (marker, whole_stack) in [(2, false), (3, true)] {
+            player.drop_held_item(whole_stack);
+            assert!(player.inventory().held_item().are_equal(&clock));
+            assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+            let packets = test_support::read_java_packets_through_marker(
+                &mut decoder,
+                CURRENT_MC_VERSION,
+                marker,
+            )
+            .await?;
+            let mut payload = packets
+                .iter()
+                .find(|p| p.id == CONTAINER_SET_SLOT.0)
+                .ok_or("missing cancelled drop correction")?
+                .payload
+                .as_ref();
+            assert_eq!(payload.get_var_int()?.0, 0);
+            let _revision = payload.get_var_int()?;
+            assert_eq!(payload.get_i16_be()?, 40);
+            let stack = ItemStackSerializer::read_with_version(&mut payload, &CURRENT_MC_VERSION)?
+                .to_stack();
+            assert!(stack.are_equal(&clock));
+        }
+        Ok(())
+    }
+}

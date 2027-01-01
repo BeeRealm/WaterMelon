@@ -7824,6 +7824,26 @@ impl Player {
                 || self.inventory.get_selected_slot() != selected_slot
                 || !self.inventory.held_item().are_equal(&item_stack)
             {
+                // Clients can predict the drop even though normal slot tracking sees no change.
+                let inventory: Arc<dyn pumpkin_inventory::Inventory> = self.inventory.clone();
+                let handler = self
+                    .player_screen_handler
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(slot) = handler.get_slot_index(&inventory, usize::from(selected_slot)) {
+                    let stack =
+                        ItemStackSerializer::from(handler.get_slot(slot).get_cloned_stack());
+                    let menu = handler.get_behaviour();
+                    let packet = CSetContainerSlot::new(
+                        menu.sync_id as i8,
+                        menu.next_revision() as i32,
+                        slot as i16,
+                        &stack,
+                    );
+                    let slot_count = menu.slots.len();
+                    drop(handler);
+                    self.enqueue_slot_packet(&packet, None, slot_count);
+                }
                 return;
             }
         }
