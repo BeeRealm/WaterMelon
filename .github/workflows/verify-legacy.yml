@@ -22,6 +22,7 @@ jobs:
         with:
           cache-on-failure: true
       - name: Check inventory and game rules
-        run: cargo test --locked -p pumpkin-inventory -p pumpkin-core --lib --no-fail-fast -- --test-threads=2 anvil:: enchanting:: net::java::chunk_data:: net::chunk_sender::tests:: world::tests::direct_chunk_edit entity::projectile:: entity::player::tests::legacy_hit
+        run: |
+          cargo test --locked -p pumpkin-inventory -p pumpkin-core --lib --no-fail-fast -- --test-threads=2 anvil:: enchanting:: net::java::chunk_data:: net::chunk_sender::tests:: world::tests::direct_chunk_edit entity::projectile:: entity::player::tests::legacy_hit
       - name: Switch combat profiles in isolation
         run: cargo test --locked -p pumpkin-core --lib legacy_projectiles_and_slab_clearance -- --ignored
