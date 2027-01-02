@@ -5147,6 +5147,22 @@ impl LivingEntity {
 
         if self.health.load() <= 0.0 && !self.check_totem_death_protection(caller, &damage_type) {
             if let Some(player) = caller.get_player() {
+                let event = crate::plugin::api::events::entity::entity_damage::PlayerLethalDamageEvent {
+                    world: Arc::clone(&world),
+                    entity_id: self.entity.entity_id,
+                    damage_type,
+                    attacker: cause
+                        .or(source)
+                        .and_then(EntityBase::get_player)
+                        .map(|p| p.gameprofile.id),
+                    cancelled: false,
+                };
+                if server.plugin_manager.fire_blocking(&server, event).cancelled {
+                    if self.health.load() <= 0.0 {
+                        player.set_health(1.0);
+                    }
+                    return true;
+                }
                 player.set_health(0.0);
             } else {
                 self.set_health(0.0);
