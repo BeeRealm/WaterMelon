@@ -195,6 +195,8 @@ pub struct JavaClient {
     pub player: SharedArc<Option<Arc<Player>>>,
     pub(crate) spawn_pending: AtomicBool,
     pub(crate) join_event: AtomicCell<JoinEventState>,
+    /// Suppresses chunk updates while changing worlds. Player admission also covers
+    /// the preparation and final sends, when the chunk view must remain usable.
     pub(crate) world_transfers: TaskTracker,
     /// A collection of tasks associated with this client. The tasks await completion when removing the client.
     tasks: TaskTracker,
@@ -677,7 +679,7 @@ impl JavaClient {
     ) -> Result<(), DeliveryFailure> {
         // The center chunk needs writer confirmation even without packet handlers.
         if self
-            .send_and_wait_if(data, OutgoingPacket::high_priority, false, current)
+            .send_and_wait_if(data, OutgoingPacket::high_priority, false, Some(current))
             .await
         {
             Ok(())
@@ -978,22 +980,32 @@ impl JavaClient {
             return false;
         };
         let transform = Self::filter_transformed(transform, still_current);
-        self.queue_outgoing(OutgoingPacket::normal(data).with_transform(transform), len)
+        self.queue_outgoing(
+            OutgoingPacket::normal(data).with_transform(Some(transform)),
+            len,
+        )
     }
 
     fn filter_transformed(
         transform: Option<Transform>,
         still_current: impl FnOnce() -> bool + Send + 'static,
-    ) -> Option<Transform> {
-        transform.map(|transform| -> Transform {
-            Box::new(move |data| {
-                Box::pin(async move {
-                    let mut result = transform(data).await;
-                    if !still_current() {
-                        result.packet = None;
-                    }
-                    result
-                })
+    ) -> Transform {
+        // Even without packet handlers, the sender may have changed worlds
+        // while this packet waited in the writer queue.
+        Box::new(move |data| {
+            Box::pin(async move {
+                let Some(transform) = transform else {
+                    return Transformed {
+                        pre: Vec::new(),
+                        packet: still_current().then_some(data),
+                        extras: Vec::new(),
+                    };
+                };
+                let mut result = transform(data).await;
+                if !still_current() {
+                    result.packet = None;
+                }
+                result
             })
         })
     }
@@ -1154,7 +1166,7 @@ impl JavaClient {
         make: fn(Bytes, oneshot::Sender<bool>) -> OutgoingPacket,
         reentrant: bool,
     ) -> bool {
-        self.send_and_wait_if(packet, make, reentrant, || true)
+        self.send_and_wait_if(packet, make, reentrant, None::<fn() -> bool>)
             .await
     }
 
@@ -1163,12 +1175,15 @@ impl JavaClient {
         packet: Bytes,
         make: fn(Bytes, oneshot::Sender<bool>) -> OutgoingPacket,
         reentrant: bool,
-        current: impl FnOnce() -> bool + Send + 'static,
+        current: Option<impl FnOnce() -> bool + Send + 'static>,
     ) -> bool {
         let Some((packet, packet_len, transform)) = self.reserve_pending_bytes(packet, true) else {
             return false;
         };
-        let transform = Self::filter_transformed(transform, current);
+        let transform = match current {
+            Some(current) => Some(Self::filter_transformed(transform, current)),
+            None => transform,
+        };
 
         let (completion_tx, completion_rx) = oneshot::channel();
         let wait = if reentrant {
@@ -1851,6 +1866,26 @@ mod tests {
     use tokio::{sync::Notify, time::timeout};
 
     const BLOCKING_KEEP_ALIVE_ID: i64 = 1;
+
+    #[tokio::test]
+    async fn chunk_resend_is_checked_by_the_writer_without_packet_handlers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "StaleChunk")?;
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let packet = client.serialize_packet(&CChunkBatchStart)?;
+        let result = timeout(
+            Duration::from_secs(3),
+            client.send_tracked_chunk_packet(packet, || false),
+        )
+        .await?;
+        assert!(matches!(result, Err(DeliveryFailure::Cancelled)));
+        assert!(!client.is_closed());
+        server.shutdown().await;
+        Ok(())
+    }
 
     struct CenterChunkHandler {
         entered: Notify,

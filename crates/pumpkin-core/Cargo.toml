@@ -10,6 +10,11 @@ license.workspace = true
 [lib]
 doctest = false
 
+[[example]]
+name = "player_list_probe"
+path = "tests/fixture/player_list_probe.rs"
+crate-type = ["cdylib"]
+
 [dependencies]
 # pumpkin
 arc-swap.workspace = true

@@ -54,6 +54,7 @@ use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_util::translation::Locale;
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::ChunkData;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 use uuid::Uuid;
@@ -863,7 +864,8 @@ pub struct Player {
     pub hidden_players: Mutex<std::collections::HashSet<uuid::Uuid>>,
     pub advancements: Arc<Mutex<PlayerAdvancement>>,
     pending_kills: tokio::sync::RwLock<PendingKills>,
-    disconnecting_simulated: AtomicBool,
+    disconnecting: AtomicBool,
+    world_transfer: Semaphore,
     pub enchantment_seed: AtomicI32,
     /// Ticks spent gliding, vanilla `fallFlyTicks`
     pub fall_fly_ticks: AtomicI32,
@@ -1118,7 +1120,8 @@ impl Player {
             shoulders: Mutex::new(shoulders::Shoulders::default()),
             config: SharedArc::new(Arc::new(config)),
             pending_kills: tokio::sync::RwLock::default(),
-            disconnecting_simulated: AtomicBool::new(false),
+            disconnecting: AtomicBool::new(false),
+            world_transfer: Semaphore::new(1),
             advancements: Arc::new(Mutex::new(
                 server
                     .advancement_manager
@@ -1537,7 +1540,7 @@ impl Player {
         if chunks.is_empty() {
             return;
         }
-        if let Some(player) = world.get_player_by_uuid(self.gameprofile.id) {
+        if let Some(player) = world.get_player_by_id(self.entity_id()) {
             world
                 .entity_tracker
                 .update_player_chunks(&player, world, chunks);
@@ -1546,11 +1549,11 @@ impl Player {
 
     fn settle_chunk_delivery(
         world: &World,
-        uuid: Uuid,
+        player_id: i32,
         deliveries: &[(Vector2<i32>, u64)],
         dropped: &[(Vector2<i32>, u64, DeliveryFailure)],
     ) -> Option<Arc<Self>> {
-        let player = world.get_player_by_uuid(uuid)?;
+        let player = world.get_player_by_id(player_id)?;
         let mut sender = player
             .chunk_sender
             .lock()
@@ -1677,6 +1680,21 @@ impl Player {
         )
     }
 
+    // Plugin callbacks can request another move. Never queue behind their own transfer.
+    pub(crate) fn try_world_transfer(&self, source: &World) -> Option<SemaphorePermit<'_>> {
+        let permit = self.world_transfer.try_acquire().ok()?;
+        self.can_transfer_from(source).then_some(permit)
+    }
+
+    pub(crate) fn can_transfer_from(&self, source: &World) -> bool {
+        !self.disconnecting.load(Ordering::Acquire)
+            && !self.client.closed()
+            && std::ptr::eq(self.world().as_ref(), source)
+            && source
+                .get_online_player_by_uuid(self.gameprofile.id)
+                .is_some_and(|current| std::ptr::eq(current.as_ref(), self))
+    }
+
     async fn disconnect_simulated(
         self: &Arc<Self>,
         server: &Arc<Server>,
@@ -1687,16 +1705,22 @@ impl Player {
         if persist && !background_kick && self.pending_kills.try_write().is_err() {
             return Err("Cannot disconnect during kill credit".to_owned());
         }
-        if !self
-            .world()
-            .get_player_by_uuid(self.gameprofile.id)
-            .is_some_and(|current| Arc::ptr_eq(&current, self))
-            || self.disconnecting_simulated.swap(true, Ordering::AcqRel)
-        {
+        // Only an independently spawned kick can wait for a caller's transfer.
+        let permit = if background_kick {
+            let Ok(permit) = self.world_transfer.acquire().await else {
+                return Ok(());
+            };
+            permit
+        } else {
+            self.world_transfer
+                .try_acquire()
+                .map_err(|_| "Cannot disconnect during a world transfer".to_owned())?
+        };
+        if !self.can_transfer_from(&self.world()) || self.disconnecting.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
         // Inventory-close callbacks can still credit kills until removal finishes.
-        self.remove().await;
+        self.remove_with_permit(permit).await;
         let result = if persist {
             let kills = std::mem::take(&mut *self.pending_kills.write().await);
             self.save_with_kills(server, kills).await
@@ -1710,6 +1734,10 @@ impl Player {
     // The connection task waits for in-flight rewards. A reward callback
     // can itself remove the player and must never wait for its own read permit.
     pub(crate) async fn save_on_disconnect(self: &Arc<Self>, server: &Arc<Server>) {
+        // Bedrock sub-clients may have requested removal from a transfer callback.
+        if !self.world_transfer.is_closed() {
+            self.remove_on_disconnect().await;
+        }
         let pending = std::mem::take(&mut *self.pending_kills.write().await);
         if let Err(error) = self.save_with_kills(server, pending).await {
             tracing::error!("Failed to save player on disconnect: {error}");
@@ -1745,8 +1773,36 @@ impl Player {
         data.and(advancements)
     }
 
-    /// Removes the [`Player`] out of the current [`World`].
+    /// Removes this session from its current world. During a transfer this schedules
+    /// removal so a plugin callback never has to wait for its own transfer.
     pub async fn remove(self: &Arc<Self>) {
+        if self.disconnecting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // A transfer or packet callback can remove its own player. Let it return
+        // before draining; the connection task also joins this cleanup before saving.
+        if let Ok(permit) = self.world_transfer.try_acquire() {
+            self.remove_with_permit(permit).await;
+        } else if let Some(server) = self.world().server.upgrade() {
+            let player = self.clone();
+            server.spawn_task(async move { player.remove_on_disconnect().await });
+        }
+    }
+
+    pub(crate) async fn remove_on_disconnect(self: &Arc<Self>) {
+        self.disconnecting.store(true, Ordering::Release);
+        if let Ok(permit) = self.world_transfer.acquire().await {
+            self.remove_with_permit(permit).await;
+        }
+    }
+
+    async fn remove_with_permit(self: &Arc<Self>, _permit: SemaphorePermit<'_>) {
+        self.remove_from_world().await;
+        // Wake other teardown callers only after the leave event and chunk cleanup.
+        self.world_transfer.close();
+    }
+
+    async fn remove_from_world(self: &Arc<Self>) {
         if self.has_open_handled_screen() {
             self.on_handled_screen_closed();
         }
@@ -3684,6 +3740,9 @@ impl Player {
         let Some(player_arc) = self.world().get_online_player_by_uuid(self.gameprofile.id) else {
             return;
         };
+        if !std::ptr::eq(player_arc.as_ref(), self) {
+            return;
+        }
         let Some(server_arc) = self.world().server.upgrade() else {
             return;
         };
@@ -4040,7 +4099,7 @@ impl Player {
                     if !commit.awaiting.is_empty() || commit.batch_end.is_some() {
                         // A `PacketSentEvent` handler can still cancel these on the writer.
                         let world = world.clone();
-                        let uuid = self.gameprofile.id;
+                        let player_id = self.entity_id();
                         self.spawn_task(async move {
                             let mut deliveries = Vec::new();
                             let mut dropped = Vec::new();
@@ -4060,7 +4119,7 @@ impl Player {
                                 if pending.peek().is_none_or(|next| next.written.is_empty()) {
                                     let _ = Self::settle_chunk_delivery(
                                         &world,
-                                        uuid,
+                                        player_id,
                                         &deliveries,
                                         &dropped,
                                     );
@@ -4070,7 +4129,7 @@ impl Player {
                             }
                             if let Some(end) = commit.batch_end
                                 && let Some(sender_state) = end.wait_for_unsent().await
-                                && let Some(player) = world.get_player_by_uuid(uuid)
+                                && let Some(player) = world.get_player_by_id(player_id)
                             {
                                 player
                                     .chunk_sender
@@ -4090,7 +4149,7 @@ impl Player {
                     if !chunks.is_empty() {
                         let bedrock = bedrock.clone();
                         let world = world.clone();
-                        let uuid = self.gameprofile.id;
+                        let player_id = self.entity_id();
                         self.spawn_task(async move {
                             let (deliveries, chunks): (Vec<_>, Vec<_>) = chunks
                                 .into_iter()
@@ -4105,7 +4164,7 @@ impl Player {
                                 .map(|(pos, token)| (pos, token, outcome.failure(pos)))
                                 .collect();
                             if let Some(player) =
-                                Self::settle_chunk_delivery(&world, uuid, &deliveries, &dropped)
+                                Self::settle_chunk_delivery(&world, player_id, &deliveries, &dropped)
                             {
                                 player.try_bedrock_spawn();
                             }
@@ -5890,7 +5949,7 @@ impl Player {
         }
     }
 
-    pub async fn unload_watched_chunks(&self, world: &Arc<World>) {
+    fn release_watched_chunks(&self, world: &World) -> Vec<Vector2<i32>> {
         let radial_chunks = {
             let _sender = self
                 .chunk_sender
@@ -5903,14 +5962,37 @@ impl Player {
                 ))
                 .all_chunks_within()
         };
-        let level = &world.level;
-        let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        self.clean_unwatched_chunks(world, chunks_to_clean.clone())
-            .await;
+        let chunks_to_clean = world.level.mark_chunks_as_not_watched(radial_chunks);
         for chunk in &chunks_to_clean {
-            self.send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y))
-                .await;
+            self.try_send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y));
         }
+        chunks_to_clean
+    }
+
+    pub async fn unload_watched_chunks(&self, world: &Arc<World>) {
+        let chunks_to_clean = self.release_watched_chunks(world);
+        self.clean_unwatched_chunks(world, chunks_to_clean).await;
+    }
+
+    // No suspension between detach and publication: a cancelled join or native
+    // future must leave exactly one world responsible for this session.
+    pub(crate) fn switch_world(
+        self: &Arc<Self>,
+        source: &Arc<World>,
+        destination: &Arc<World>,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+    ) {
+        let chunks = self.release_watched_chunks(source);
+        self.change_world_chunks(&source.level, destination);
+        chunker::schedule_chunk_cleanup(source, chunks);
+        let entity = self.get_entity();
+        entity.set_world(destination.clone());
+        entity.set_pos(position);
+        entity.set_rotation(yaw, pitch);
+        entity.last_pos.store(position);
+        destination.publish_player(self);
     }
 
     /// Moves the player to another world with an unknown teleport cause. A `None`
@@ -5938,7 +6020,8 @@ impl Player {
 
     /// Moves the player to another world, reporting `cause` to `PlayerTeleportEvent`.
     /// A `None` rotation axis stays relative, so the client keeps looking where it looks.
-    /// Returns whether the player moved; false when a plugin cancelled it.
+    /// Returns false if the session is closing, another transfer is running,
+    /// the destination is unavailable, or a plugin cancelled the move.
     pub async fn teleport_world_with_cause(
         self: &Arc<Self>,
         new_world: Arc<World>,
@@ -5966,7 +6049,9 @@ impl Player {
         cause: TeleportCause,
         vehicle_id: i32,
     ) {
-        if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
+        if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
+            && std::ptr::eq(player_arc.as_ref(), self)
+        {
             self.spawn_task(async move {
                 player_arc
                     .teleport_world_with_vehicle(
@@ -5995,8 +6080,13 @@ impl Player {
             return false;
         }
         let world = self.world();
-        if world.dimension != Dimension::THE_END || self.seen_credits.swap(true, Ordering::Relaxed)
-        {
+        if world.dimension != Dimension::THE_END {
+            return false;
+        }
+        let Some(permit) = self.try_world_transfer(&world) else {
+            return false;
+        };
+        if self.seen_credits.swap(true, Ordering::Relaxed) {
             return false;
         }
         // `unRide`
@@ -6019,7 +6109,12 @@ impl Player {
             return false;
         }
         // `removePlayerImmediately`
-        world.take_player_out_for_credits(self);
+        if !world.detach_for_credits(self) {
+            self.won_game.store(false, Ordering::Relaxed);
+            self.seen_credits.store(false, Ordering::Relaxed);
+            return false;
+        }
+        drop(permit);
         // Java hooks run on the writer and may still cancel the credits packet.
         if let Enqueued::Tracked(completion) = queued {
             let player = self.clone();
@@ -6040,7 +6135,7 @@ impl Player {
             .players_in_credits
             .load()
             .iter()
-            .any(|player| player.gameprofile.id == self.gameprofile.id)
+            .any(|player| std::ptr::eq(player.as_ref(), self))
     }
 
     /// Vanilla `handleClientCommand(PERFORM_RESPAWN)` with `wonGame`: the credits are
@@ -6065,12 +6160,23 @@ impl Player {
         let dest_world = server.find_respawn_dimension();
         let player = self.clone();
         server.spawn_task(async move {
+            // The credits can finish while their start packet is still being handled.
+            // This independent task must also restore membership if the move is cancelled.
+            let Ok(_permit) = player.world_transfer.acquire().await else {
+                return;
+            };
+            if !player.can_transfer_from(&world) || !player.is_out_of_level() {
+                return;
+            }
             let transition = crate::world::portal::PortalType::end_destination(
                 &world,
                 dest_world,
                 player.as_ref(),
             )
             .await;
+            if !player.can_transfer_from(&world) {
+                return;
+            }
             if let Some(transition) = transition {
                 if Arc::ptr_eq(&transition.new_world, &world) {
                     player.request_teleport_to(
@@ -6081,12 +6187,14 @@ impl Player {
                     );
                 } else {
                     player
-                        .teleport_world_with_vehicle(transition, TeleportCause::EndPortal, None)
+                        .transfer_world(world.clone(), transition, TeleportCause::EndPortal, None)
                         .await;
                 }
             }
             // Still out of the level: the player stays in this world.
-            world.bring_back_from_credits(&player);
+            if player.can_transfer_from(&world) {
+                world.restore_from_credits(&player);
+            }
         });
         true
     }
@@ -6121,9 +6229,25 @@ impl Player {
         }
     }
 
-    #[expect(clippy::too_many_lines)]
     pub(crate) async fn teleport_world_with_vehicle(
         self: &Arc<Self>,
+        transition: TeleportTransition,
+        cause: TeleportCause,
+        mount_vehicle_id: Option<i32>,
+    ) -> bool {
+        let current_world = self.world();
+        let Some(_permit) = self.try_world_transfer(&current_world) else {
+            return false;
+        };
+        self.transfer_world(current_world, transition, cause, mount_vehicle_id)
+            .await
+    }
+
+    // The caller owns the session's transfer permit through the final plugin event.
+    #[expect(clippy::too_many_lines)]
+    async fn transfer_world(
+        self: &Arc<Self>,
+        current_world: Arc<World>,
         transition: TeleportTransition,
         cause: TeleportCause,
         mount_vehicle_id: Option<i32>,
@@ -6136,7 +6260,6 @@ impl Player {
             missing_respawn_block,
             ..
         } = transition;
-        let current_world = self.living_entity.entity.world.load_full();
         // `PlayerChangeWorldEvent` needs both angles; an omitted one shows the current
         // rotation and stays relative unless a plugin changes it.
         let entity = &self.living_entity.entity;
@@ -6169,21 +6292,17 @@ impl Player {
                     .then_some(event.pitch);
                 let new_world = event.new_world;
 
+                if !self.can_transfer_from(&current_world) {
+                    return false;
+                }
                 // Fired before anything moves, so a cancel leaves the player where they are.
                 let Some((position, yaw, pitch)) =
                     self.fire_teleport_event(position, yaw, pitch, cause)
                 else {
                     return false;
                 };
-                if !new_world.can_enter_chunk(self, position).await {
-                    return false;
-                }
-                // Another transfer may have taken the player out of `current_world`
-                // while the events ran; then this one must leave its links alone.
-                if !Arc::ptr_eq(&self.living_entity.entity.world.load(), &current_world)
-                    || current_world
-                        .get_online_player_by_uuid(self.gameprofile.id)
-                        .is_none()
+                if !new_world.can_enter_chunk(self, position).await
+                    || !self.can_transfer_from(&current_world)
                 {
                     return false;
                 }
@@ -6204,7 +6323,11 @@ impl Player {
                 self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
                 self.last_sent_xp.store(-1, Ordering::Relaxed);
                 self.leave_vehicle_and_passengers_for_world_change();
-                let Some(player) = current_world.remove_player(self, false).await else {
+                if !self.can_transfer_from(&current_world) {
+                    return false;
+                }
+                let transfer = self.client.java().map(|client| client.world_transfers.token());
+                let Some(player) = current_world.detach_player(self) else {
                     return false;
                 };
                 self.living_entity.entity.cancel_gateway();
@@ -6230,20 +6353,10 @@ impl Player {
                 if confirms_teleport {
                     self.is_changing_dimension.store(true, Ordering::Relaxed);
                 }
-                let transfer = self.client.java().map(|client| client.world_transfers.token());
-                new_world.players.rcu(|current_list| {
-                    let mut new_list = (**current_list).clone();
-                    new_list.push(player.clone());
-                    new_list
-                });
-                new_world.update_sleeping_player_list();
-                self.unload_watched_chunks(&current_world).await;
-
-                self.change_world_chunks(&current_world.level, &new_world);
                 if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
-                self.living_entity.entity.set_world(new_world.clone());
+                self.switch_world(&current_world, &new_world, position, yaw, pitch);
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -6277,7 +6390,7 @@ impl Player {
                             CRespawn::KEEP_ALL_DATA,
                         );
                         if let Ok(data) = java.serialize_packet(&packet) {
-                            // Keep membership changes synchronous while the join can be cancelled.
+                            // The join can be cancelled before tracking starts.
                             if self.client.spawn_pending() {
                                 java.try_enqueue_packet(data);
                             } else {
@@ -6312,10 +6425,6 @@ impl Player {
                 }
 
                 self.send_permission_lvl_update();
-
-                player.get_entity().set_pos(position);
-                player.get_entity().set_rotation(yaw, pitch);
-                player.get_entity().last_pos.store(position);
 
                 // Registered after positioning, so spawns carry the new position.
                 server.sync_tab_world_change(&player, current_world.uuid);
@@ -6352,7 +6461,7 @@ impl Player {
                 }
 
                 if let Some(vehicle_id) = mount_vehicle_id {
-                    new_world.queue_pending_mount(vehicle_id, self.gameprofile.id);
+                    new_world.queue_pending_mount(vehicle_id, self.entity_id());
                 }
 
                 let changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
@@ -6508,6 +6617,7 @@ impl Player {
         if let Some(server) = world.server.upgrade()
             && server.plugin_manager.has_handlers::<PlayerTeleportEvent>()
             && let Some(player_arc) = world.get_online_player_by_uuid(self.gameprofile.id)
+            && std::ptr::eq(player_arc.as_ref(), self)
         {
             let mut event = PlayerTeleportEvent {
                 player: player_arc,
@@ -6847,6 +6957,7 @@ impl Player {
     pub fn kick(&self, reason: DisconnectReason, message: &TextComponent) {
         if let Some(server) = self.world().server.upgrade()
             && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
+            && std::ptr::eq(player_arc.as_ref(), self)
         {
             let mut event = crate::plugin::api::events::player::player_kick::PlayerKickEvent::new(
                 player_arc.clone(),
@@ -8694,7 +8805,7 @@ impl Player {
         self.return_screen_items(items);
         let server = world.server.upgrade();
         if let Some(server) = server
-            && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
+            && let Some(player_arc) = world.get_player_by_id(self.entity_id())
         {
             let event =
                 crate::plugin::api::events::player::inventory_close::InventoryCloseEvent::new(
@@ -10007,7 +10118,9 @@ impl EntityBase for Player {
             let entity = self.get_entity();
             self.sync_position_to_trackers();
             Some(entity.pos.load())
-        } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
+        } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
+            && std::ptr::eq(player_arc.as_ref(), self)
+        {
             // No task on a closed connection, so the player stays where it is.
             self.spawn_task(async move {
                 player_arc

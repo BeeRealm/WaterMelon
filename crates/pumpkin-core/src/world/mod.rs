@@ -404,7 +404,7 @@ pub struct World {
     pub portal_poi: std::sync::Mutex<portal::PortalPoiStorage>,
     pending_portal_teleports: crossbeam::queue::SegQueue<PendingPortalTeleport>,
     portal_tickets: std::sync::Mutex<FxHashMap<Vector2<i32>, i64>>,
-    pending_mounts: crossbeam::queue::SegQueue<(i32, Uuid)>,
+    pending_mounts: crossbeam::queue::SegQueue<(i32, i32)>,
     poi_chunk_receiver: std::sync::Mutex<Receiver<(ChunkPos, Weak<ChunkData>)>>,
     /// Villager job sites and their current owners.
     pub wandering_trader_spawner: wandering_trader_spawner::WanderingTraderSpawner,
@@ -1338,8 +1338,8 @@ impl World {
         });
     }
 
-    pub(crate) fn queue_pending_mount(&self, vehicle_id: i32, player_uuid: Uuid) {
-        self.pending_mounts.push((vehicle_id, player_uuid));
+    pub(crate) fn queue_pending_mount(&self, vehicle_id: i32, player_id: i32) {
+        self.pending_mounts.push((vehicle_id, player_id));
     }
 
     fn drain_pending_portal_teleports(self: &Arc<Self>) {
@@ -1376,11 +1376,11 @@ impl World {
             };
             Entity::complete_portal_teleport(self, &entity_arc, pending.cause, transition);
         }
-        while let Some((vehicle_id, player_uuid)) = self.pending_mounts.pop() {
+        while let Some((vehicle_id, player_id)) = self.pending_mounts.pop() {
             let Some(vehicle) = self.get_entity_by_id(vehicle_id) else {
                 continue;
             };
-            let Some(player) = self.get_player_by_uuid(player_uuid) else {
+            let Some(player) = self.get_player_by_id(player_id) else {
                 continue;
             };
             if vehicle.get_entity().is_removed()
@@ -3184,6 +3184,11 @@ impl World {
         player: &Arc<Player>,
         server: &Arc<Server>,
     ) -> bool {
+        // Initial terrain, teleport and tracker registration must agree on the world.
+        // Packet and chunk callbacks can otherwise move the player mid-spawn.
+        let Some(spawning) = player.try_world_transfer(self) else {
+            return false;
+        };
         let dimensions: Vec<ResourceLocation> = server
             .dimensions
             .iter()
@@ -3556,6 +3561,8 @@ impl World {
         if client.is_closed() || server.stop_token.is_cancelled() {
             return false;
         }
+        // Join handlers may now transfer the fully initialized session.
+        drop(spawning);
         self.announce_player_join(player, server).await;
         !client.is_closed() && !server.stop_token.is_cancelled()
     }
@@ -3699,6 +3706,9 @@ impl World {
 
     #[allow(clippy::too_many_lines)]
     pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) {
+        let Some(_permit) = player.try_world_transfer(self) else {
+            return;
+        };
         let last_death_location = player
             .last_death_location
             .lock()
@@ -3809,6 +3819,7 @@ impl World {
 
         // Fire PlayerChangeWorldEvent (cancellable) before the transfer; it runs before
         // the non-cancellable PlayerRespawnEvent, which observes the resolved world.
+        let mut changing_world = None;
         let (resolved_world, position, yaw, pitch) = if let Some(new_world) = candidate_world {
             if let Some(ref s) = server {
                 let mut event = PlayerChangeWorldEvent {
@@ -3832,7 +3843,9 @@ impl World {
 
                     // Skip the transfer if redirected back to the current world.
                     if destination.uuid != self.uuid {
-                        if !destination.can_enter_chunk(player, position).await {
+                        if !destination.can_enter_chunk(player, position).await
+                            || !player.can_transfer_from(self)
+                        {
                             return;
                         }
                         debug!(
@@ -3840,20 +3853,14 @@ impl World {
                             self.dimension.minecraft_name, destination.dimension.minecraft_name
                         );
 
-                        // Detach from the old world before publishing into the new one, so no
-                        // observer sees the player in a world whose chunk manager doesn't match.
-                        if self.remove_player(player, false).await.is_none() {
+                        changing_world = player
+                            .client
+                            .java()
+                            .map(|client| client.world_transfers.token());
+                        if self.detach_player(player).is_none() {
                             return;
                         }
-                        player.unload_watched_chunks(self).await;
-                        player.change_world_chunks(&self.level, &destination);
-                        player.living_entity.entity.set_world(destination.clone());
-                        destination.players.rcu(|current_list| {
-                            let mut new_list = (**current_list).clone();
-                            new_list.push(player.clone());
-                            new_list
-                        });
-                        destination.update_sleeping_player_list();
+                        player.switch_world(self, &destination, position, yaw, pitch);
                     }
 
                     (Some(destination), position, yaw, pitch)
@@ -3879,7 +3886,10 @@ impl World {
             |new_world| (new_world.clone(), position, yaw, pitch),
         );
 
-        if target_world.uuid == self.uuid && !target_world.can_enter_chunk(player, position).await {
+        if target_world.uuid == self.uuid
+            && (!target_world.can_enter_chunk(player, position).await
+                || !player.can_transfer_from(self))
+        {
             return;
         }
 
@@ -3955,9 +3965,11 @@ impl World {
             player.inventory.clear();
         }
 
-        player.get_entity().set_pos(position);
-        player.get_entity().set_rotation(yaw, pitch);
-        player.get_entity().last_pos.store(position);
+        if target_world.uuid == self.uuid {
+            player.get_entity().set_pos(position);
+            player.get_entity().set_rotation(yaw, pitch);
+            player.get_entity().last_pos.store(position);
+        }
         // Restore health last so pickups only resume at the respawn position.
         player.living_entity.reset_state();
 
@@ -3989,6 +4001,7 @@ impl World {
                 .repair_respawned_player(player, &target_world);
         }
 
+        drop(changing_world);
         player
             .living_entity
             .send_current_equipment_attribute_modifiers();
@@ -4258,12 +4271,7 @@ impl World {
     ///
     /// * `player`: An `Arc<Player>` reference to the player object.
     pub fn add_player(&self, player: &Arc<Player>) -> Result<(), String> {
-        self.players.rcu(|current_list| {
-            let mut new_list = (**current_list).clone();
-            new_list.push(player.clone());
-            new_list
-        });
-        self.update_sleeping_player_list();
+        self.publish_player(player);
         // Entity tracking starts in the spawn path, after the tab list reached viewers.
         if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             self.broadcast_new_player(player, Some(player.gameprofile.id));
@@ -4271,6 +4279,15 @@ impl World {
                 .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
         }
         Ok(())
+    }
+
+    pub(crate) fn publish_player(&self, player: &Arc<Player>) {
+        self.players.rcu(|current_list| {
+            let mut new_list = (**current_list).clone();
+            new_list.push(player.clone());
+            new_list
+        });
+        self.update_sleeping_player_list();
     }
 
     fn tab_audience(&self, server: &Arc<Server>) -> (Vec<Arc<Player>>, Vec<Arc<Player>>) {
@@ -4534,6 +4551,18 @@ impl World {
             .pair_new_player_with_tracked_entities(player, self);
     }
 
+    fn take_player(&self, player: &Arc<Player>) -> Option<Arc<Player>> {
+        self.take_from_level(player)
+            .or_else(|| self.leave_credits(player).then(|| player.clone()))
+    }
+
+    // Keep the transfer path synchronous until destination membership is published.
+    pub(crate) fn detach_player(&self, player: &Arc<Player>) -> Option<Arc<Player>> {
+        let removed = self.take_player(player)?;
+        self.update_sleeping_player_list();
+        Some(removed)
+    }
+
     /// Detaches the player from this world. On disconnect, also removes their server-wide
     /// tab entry and fires the leave event. Transfers keep the entry.
     pub async fn remove_player(
@@ -4541,23 +4570,7 @@ impl World {
         player: &Arc<Player>,
         fire_event: bool,
     ) -> Option<Arc<Player>> {
-        let mut removed_player = Self::take_from_list(&self.players, player);
-        // Out of the level already, so only the tab list entry goes.
-        let left_credits = removed_player.is_none() && self.leave_credits(player);
-        if left_credits {
-            removed_player = Some(player.clone());
-        } else if let Some(ref player) = removed_player {
-            self.entity_tracker
-                .remove_entity(player.as_ref() as &dyn EntityBase, self);
-            Self::broadcast_editioned_to(
-                &CRemoveEntities::new(&[player.entity_id().into()]),
-                &CRemoveActor::new(VarLong(i64::from(player.entity_id()))),
-                self.players
-                    .load()
-                    .iter()
-                    .filter(|p| p.can_see_player(&player.gameprofile.id)),
-            );
-        }
+        let removed_player = self.take_player(player);
         if let Some(ref player) = removed_player {
             if fire_event {
                 self.broadcast_player_list_removal(player);
@@ -4779,7 +4792,7 @@ impl World {
             let mut new_list = (**current_list).clone();
             removed = new_list
                 .iter()
-                .position(|p| p.gameprofile.id == player.gameprofile.id)
+                .position(|p| std::ptr::eq(p.as_ref(), player))
                 .map(|pos| new_list.remove(pos));
             new_list
         });
@@ -4790,9 +4803,26 @@ impl World {
     /// leaves the level for the credits, but keeps its tab list entry. Returns false if
     /// it was not in this world.
     pub fn take_player_out_for_credits(&self, player: &Arc<Player>) -> bool {
-        let Some(player) = Self::take_from_list(&self.players, player) else {
+        let Some(_permit) = player.try_world_transfer(self) else {
             return false;
         };
+        self.detach_for_credits(player)
+    }
+
+    pub(crate) fn detach_for_credits(&self, player: &Arc<Player>) -> bool {
+        let Some(player) = self.take_from_level(player) else {
+            return false;
+        };
+        self.players_in_credits.rcu(|current_list| {
+            let mut new_list = (**current_list).clone();
+            new_list.push(player.clone());
+            new_list
+        });
+        true
+    }
+
+    fn take_from_level(&self, player: &Player) -> Option<Arc<Player>> {
+        let player = Self::take_from_list(&self.players, player)?;
         self.entity_tracker
             .remove_entity(player.as_ref() as &dyn EntityBase, self);
         Self::broadcast_editioned_to(
@@ -4803,25 +4833,23 @@ impl World {
                 .iter()
                 .filter(|p| p.can_see_player(&player.gameprofile.id)),
         );
-        self.players_in_credits.rcu(|current_list| {
-            let mut new_list = (**current_list).clone();
-            new_list.push(player.clone());
-            new_list
-        });
-        true
+        Some(player)
     }
 
     /// Puts a player watching the credits back into this world where it stands, when
     /// the credits did not take it elsewhere. Returns false if it was not watching them.
     pub fn bring_back_from_credits(&self, player: &Arc<Player>) -> bool {
+        let Some(_permit) = player.try_world_transfer(self) else {
+            return false;
+        };
+        self.restore_from_credits(player)
+    }
+
+    pub(crate) fn restore_from_credits(&self, player: &Arc<Player>) -> bool {
         if !self.leave_credits(player) {
             return false;
         }
-        self.players.rcu(|current_list| {
-            let mut new_list = (**current_list).clone();
-            new_list.push(player.clone());
-            new_list
-        });
+        self.publish_player(player);
         self.add_arriving_player(player);
         // Leaving the level dropped every entity from its client.
         self.pair_new_player_with_tracked_entities(player);

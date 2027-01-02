@@ -148,7 +148,7 @@ async fn chunk_resend_skips_a_viewer_still_in_the_source_world()
             .loaded_chunks
             .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
     }
-    // During a transfer the destination roster can already include the source's viewer.
+    // Simulate a stale roster entry independently of the transfer's publication order.
     destination.add_player(&viewer)?;
     assert_eq!(destination.resend_chunk(pos).await, 0);
     assert!(!viewer.chunk_sender.lock().unwrap().is_chunk_sent(&pos));
@@ -343,13 +343,36 @@ use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
 use pumpkin_protocol::ser::NetworkReadExt;
 use std::sync::{Arc, Mutex};
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn interrupted_join_transfer_releases_both_worlds_during_a_save()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::entity::ai::test_support;
+    use crate::{
+        entity::ai::test_support,
+        plugin::{EventPriority, player::player_teleport::TeleportCause, world::chunk_send::ChunkSend},
+    };
     use pumpkin_data::dimension::Dimension;
     use pumpkin_world::chunk::ChunkData;
     use std::{sync::atomic::Ordering, time::Duration};
+
+    struct InterruptJoin(Uuid);
+    impl EventRwHandler<ChunkSend> for InterruptJoin {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut ChunkSend,
+        ) -> BoxFuture<'a, ()> {
+            if let Some(player) = event.world.get_player_by_uuid(self.0)
+                && let Some(client) = player.client.java()
+            {
+                assert!(Arc::ptr_eq(&player.world(), &event.world));
+                let center = player.watched_section.load().center;
+                assert!(event.world.level.is_chunk_watched(&center));
+                client.close();
+            }
+            // Let the join grace period expire with the transfer still on the stack.
+            Box::pin(std::future::pending())
+        }
+    }
 
     let server = TestServer::new();
     let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
@@ -369,9 +392,14 @@ async fn interrupted_join_transfer_releases_both_worlds_during_a_save()
     let center = player.watched_section.load().center;
     assert!(source.level.is_chunk_watched(&center));
 
+    let id = player.gameprofile.id;
+    server.plugin_manager.register_blocking(
+        Arc::new(InterruptJoin(id)),
+        EventPriority::Normal,
+        None,
+    );
     let _save = source.dimension_data_save_lock.lock().await;
     let spawn = async {
-        client.close();
         player
             .teleport_world(destination.clone(), pos.to_f64(), None, None)
             .await;
@@ -379,14 +407,92 @@ async fn interrupted_join_transfer_releases_both_worlds_during_a_save()
     };
     tokio::time::timeout(Duration::from_secs(7), async {
         client.progress_with_spawn(&player, &server, spawn).await;
-        player.remove().await;
+        assert!(client.is_closed());
+        // The cancelled join released its permit, but the session is still listed.
+        assert!(destination.get_player_by_uuid(id).is_some());
+        assert!(
+            !player
+                .teleport_world_with_cause(source.clone(), pos.to_f64(), None, None, TeleportCause::Unknown)
+                .await
+        );
+        client.await_tasks().await;
+        player.remove_on_disconnect().await;
     })
     .await?;
     assert!(Arc::ptr_eq(&player.world(), &destination));
+    assert_eq!(player.position(), pos.to_f64());
     assert!(!source.level.is_chunk_watched(&center));
-    let id = player.gameprofile.id;
+    assert!(!destination.level.is_chunk_watched(&pos.chunk_position()));
     for world in [source.as_ref(), destination.as_ref()] {
         assert!(world.get_online_player_by_uuid(id).is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn disconnect_drains_external_world_transfer_and_rejects_late_moves()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        entity::ai::test_support,
+        plugin::{
+            EventPriority,
+            player::{player_change_world::PlayerChangeWorldEvent, player_teleport::TeleportCause},
+        },
+    };
+    use futures::FutureExt;
+    use pumpkin_data::dimension::Dimension;
+    use tokio::sync::Notify;
+
+    struct HoldTransfer(Notify);
+    impl EventRwHandler<PlayerChangeWorldEvent> for HoldTransfer {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut PlayerChangeWorldEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(self.0.notified())
+        }
+    }
+
+    let server = TestServer::new();
+    let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let destination = {
+        let _runtime = server.runtime.enter();
+        server.create_in_memory_void_world("arena".into(), Dimension::OVERWORLD)?
+    };
+    let (player, _peer) = test_support::java_sound_recipient(&server, &source, "Transfer")?;
+    let client = player.client.java().ok_or("expected Java client")?;
+    let hold = Arc::new(HoldTransfer(Notify::new()));
+    server
+        .plugin_manager
+        .register_blocking(hold.clone(), EventPriority::Normal, None);
+    let move_player = || {
+        player.teleport_world_with_cause(
+            destination.clone(),
+            player.position(),
+            None,
+            None,
+            TeleportCause::Unknown,
+        )
+    };
+    // Poll directly, like a native caller outside the client's task tracker.
+    let mut transfer = std::pin::pin!(move_player());
+    assert!(futures::poll!(&mut transfer).is_pending());
+    assert_eq!(move_player().now_or_never(), Some(false));
+    // A callback can request removal without waiting for the move that invoked it.
+    assert_eq!(player.remove().now_or_never(), Some(()));
+    assert!(source.get_player_by_uuid(player.gameprofile.id).is_some());
+    client.close();
+    client.await_tasks().await;
+    let mut disconnect = std::pin::pin!(player.remove_on_disconnect());
+    assert!(futures::poll!(&mut disconnect).is_pending());
+    hold.0.notify_one();
+    assert!(!transfer.await);
+    disconnect.await;
+    assert_eq!(move_player().now_or_never(), Some(false));
+    assert!(Arc::ptr_eq(&player.world(), &source));
+    for world in [source, destination] {
+        assert!(world.get_online_player_by_uuid(player.gameprofile.id).is_none());
     }
     Ok(())
 }
@@ -627,7 +733,11 @@ async fn tab_list_cleanup_keeps_a_reconnected_players_entry()
         previous.player().gameprofile.id,
         successor.player().gameprofile.id
     );
-    world.broadcast_player_list_removal(previous.player());
+    // The old handle must not transfer the replacement or remove it on late cleanup.
+    let stale = previous.player();
+    assert!(stale.try_world_transfer(&world).is_none());
+    stale.remove().await;
+    assert!(successor.is_connected());
 
     let marker = 2468;
     assert!(java.try_send_packet(&CKeepAlive::new(marker)));

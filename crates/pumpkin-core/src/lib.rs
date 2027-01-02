@@ -277,7 +277,8 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                     client.close();
                     client.await_tasks().await;
                 }
-                player.remove().await;
+                // Native plugins can transfer a player outside the client's task tracker.
+                player.remove_on_disconnect().await;
                 if player.client.can_save_player_data() {
                     player.save_on_disconnect(&server).await;
                 }
@@ -760,7 +761,7 @@ impl PumpkinServer {
                         client.progress_player_packets(&player).await;
                         client.close().await;
                         client.await_tasks().await;
-                        player.remove().await;
+                        player.remove_on_disconnect().await;
                         player.save_on_disconnect(&server).await;
                         server.remove_player(&player);
                     }

@@ -34,26 +34,16 @@ if [[ $BENCHMARK != true ]]; then
   cargo test "${args[@]}" -p pumpkin-util --lib snapshot::
   cargo test "${args[@]}" -p pumpkin-core --lib -- \
     --test-threads=2 shared_cell:: resend_chunk chunk_resend interrupted_join_transfer \
-    world_transfer tab_list_cleanup_keeps_a_reconnected_players_entry \
+    world_transfer tab_list_cleanup_keeps_a_reconnected_players_entry player_disconnect_releases_tickets \
+    world_audience_follows_players_between_overworld_arenas credits_ end_portal_return \
     chunk_becomes_ready legacy_center_chunk center_chunk_deferred direct_chunk_edit
 
-  # Link the probe against the integration host's exact core artifact. The
-  # persistent cache can contain other revisions and dependency feature sets.
-  native_test=("${args[@]}" -p pumpkin-core --test native_player_list)
-  core=$(cargo test "${native_test[@]}" --no-run --message-format=json-render-diagnostics |
-    python3 -c 'import json, sys
-artifacts = (json.loads(line) for line in sys.stdin)
-[core] = [path for a in artifacts if a["reason"] == "compiler-artifact"
-          and a["target"]["name"] == "pumpkin_core"
-          for path in a["filenames"] if path.endswith(".rlib")]
-print(core)')
-  deps="${CARGO_TARGET_DIR:-target}/release/deps"
-  probe="$(realpath "$deps")/libplayer_list_probe.so"
-  read -r -a flags <<< "$RUSTFLAGS"
-  rustc "${flags[@]}" --edition=2024 --crate-type=cdylib -C opt-level="$opt" \
-    -C codegen-units="$units" --extern "pumpkin_core=$core" -L "dependency=$deps" \
-    crates/pumpkin-core/tests/fixture/player_list_probe.rs -o "$probe"
-  PUMPKIN_PLAYER_LIST_PROBE="$probe" cargo test "${native_test[@]}" -- --include-ignored
+  # Let Cargo resolve the integration host's dev dependencies for the separately
+  # linked cdylib, even when the build directory is outside the target directory.
+  cargo build "${args[@]}" -p pumpkin-core --example player_list_probe
+  probe=$(realpath "${CARGO_TARGET_DIR:-target}/release/examples/libplayer_list_probe.so")
+  PUMPKIN_PLAYER_LIST_PROBE="$probe" cargo test "${args[@]}" -p pumpkin-core \
+    --test native_player_list -- --include-ignored
 fi
 if [[ $BENCHMARK == true ]]; then
   build unchanged
