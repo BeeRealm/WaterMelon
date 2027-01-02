@@ -373,6 +373,7 @@ use crate::log_at_level;
 use crate::net::{ClientPlatform, GameProfile};
 use crate::net::{DeliveryFailure, DisconnectReason, PlayerConfig};
 use crate::plugin::api::events::entity::horse_jump::HorseJumpEvent;
+use crate::plugin::loader::native::PUMPKIN_WORLD_TRANSFER_V1;
 use crate::plugin::player::exp_change::PlayerExpChangeEvent;
 use crate::plugin::player::inventory_interact::InventoryClickEvent;
 use crate::plugin::player::item_held::PlayerItemHeldEvent;
@@ -5945,12 +5946,12 @@ impl Player {
         pitch: Option<f32>,
         cause: TeleportCause,
     ) -> bool {
-        self.teleport_world_with_vehicle(
-            TeleportTransition::absolute(new_world, position, yaw, pitch),
-            cause,
-            None,
-        )
-        .await
+        let transition = TeleportTransition::absolute(new_world, position, yaw, pitch);
+        if let Some(transfer) = PUMPKIN_WORLD_TRANSFER_V1.get() {
+            return transfer(self, transition, cause).await;
+        }
+        self.teleport_world_with_vehicle(transition, cause, None)
+            .await
     }
 
     /// Moves the player to another world as the passenger of a vehicle that changed

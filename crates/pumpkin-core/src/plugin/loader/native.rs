@@ -5,15 +5,35 @@ use std::{
 
 use libloading::Library;
 
-use crate::plugin::{
-    PLUGIN_API_VERSION,
-    loader::{PluginLoadFuture, PluginUnloadFuture},
-    timings,
+use crate::{
+    entity::player::Player,
+    plugin::{
+        BoxFuture, PLUGIN_API_VERSION,
+        loader::{PluginLoadFuture, PluginUnloadFuture},
+        player::player_teleport::TeleportCause,
+        timings,
+    },
+    world::portal::TeleportTransition,
 };
 
 use super::{LoaderError, Path, Plugin, PluginLoader, PluginMetadata};
 
 pub struct NativePluginLoader;
+
+// An ArcSwap writer can only see readers registered in its own copy of the
+// crate. Keep player transfers in the host alongside login and disconnect.
+type WorldTransfer = fn(&Arc<Player>, TeleportTransition, TeleportCause) -> BoxFuture<'_, bool>;
+
+#[unsafe(no_mangle)]
+pub(crate) static PUMPKIN_WORLD_TRANSFER_V1: OnceLock<WorldTransfer> = OnceLock::new();
+
+fn transfer_player(
+    player: &Arc<Player>,
+    transition: TeleportTransition,
+    cause: TeleportCause,
+) -> BoxFuture<'_, bool> {
+    Box::pin(player.teleport_world_with_vehicle(transition, cause, None))
+}
 
 impl PluginLoader for NativePluginLoader {
     fn load<'a>(&'a self, path: &'a Path) -> PluginLoadFuture<'a> {
@@ -47,6 +67,12 @@ impl PluginLoader for NativePluginLoader {
                     library.get::<*const OnceLock<&'static AtomicI32>>(b"PUMPKIN_ENTITY_IDS_V1")
                 {
                     (**slot).get_or_init(crate::entity::entity_ids);
+                }
+                // SAFETY: the versioned slot stores a function in the process-lifetime host.
+                if let Ok(slot) =
+                    library.get::<*const OnceLock<WorldTransfer>>(b"PUMPKIN_WORLD_TRANSFER_V1")
+                {
+                    (**slot).get_or_init(|| transfer_player);
                 }
                 // The optional timing slot points to the host's process-lifetime registry.
                 if let Ok(slot) = library.get::<*const OnceLock<&'static timings::Registry>>(

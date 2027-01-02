@@ -3363,11 +3363,12 @@ impl World {
             },
         );
 
-        // Sync existing players' world-local entity data.
+        // Own the snapshot across packet awaits: a native plugin can move a
+        // player out of this world while we are sending their equipment.
         let id = player.gameprofile.id;
         for existing_player in self
             .players
-            .load()
+            .load_full()
             .iter()
             .filter(|c| c.gameprofile.id != id)
         {
