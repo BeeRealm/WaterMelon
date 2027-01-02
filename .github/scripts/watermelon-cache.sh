@@ -3,9 +3,7 @@ set -euo pipefail
 
 # Keep the checkout disposable. Only this runner's trusted master builds share state.
 root="$HOME/.cache/watermelon/$GITHUB_REPOSITORY_ID/$RUNNER_NAME"
-if [[ $GITHUB_REF != refs/heads/master ]]; then
-  root="$RUNNER_TEMP/watermelon"
-fi
+[[ $GITHUB_REF == refs/heads/master ]]
 target="$root/target"
 pack="$root/datapack-$(git rev-parse HEAD:crates/pumpkin-data/build.rs)-$(git rev-parse HEAD:assets/conventional_tags)"
 
@@ -14,9 +12,13 @@ case "$1" in
     mkdir -p "$root"
     # A compiler change invalidates every crate. Bound old dependency variants too.
     compiler=$(rustc -V)
-    if [[ -d $target ]] && { [[ $(cat "$root/compiler" 2>/dev/null || true) != "$compiler" ]] ||
-         (( $(du -sm "$target" | cut -f1) > 32768 )); }; then
-      rm -rf -- "$target"
+    if [[ -d $target ]]; then
+      if [[ $(cat "$root/compiler" 2>/dev/null || true) != "$compiler" ]]; then
+        rm -rf -- "$target"
+      elif (( $(du -sm "$target" | cut -f1) > 32768 )); then
+        rm -rf -- "$target/release/incremental"
+        if (( $(du -sm "$target" | cut -f1) > 32768 )); then rm -rf -- "$target"; fi
+      fi
     fi
     echo "$compiler" > "$root/compiler"
     echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"

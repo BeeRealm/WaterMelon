@@ -3,6 +3,7 @@ set -euo pipefail
 
 # Leave third-party crates at O3 / 16 units so all presets can reuse them.
 case "$PRESET" in
+  development) opt=1 units=256 incremental=1 ;;
   nightly)    opt=3 units=128 incremental=1 ;;
   fast)       opt=2 units=128 incremental=1 ;;
   production) opt=3 units=16  incremental=0 ;;
@@ -10,7 +11,7 @@ case "$PRESET" in
 esac
 export CARGO_INCREMENTAL=$incremental
 jobs=$(nproc)
-if (( jobs > 12 )); then jobs=12; fi
+if (( jobs > 6 )); then jobs=6; fi
 args=(--release --locked --timings -p pumpkin -j "$jobs")
 for crate in pumpkin pumpkin-core pumpkin-data pumpkin-protocol pumpkin-world pumpkin-wasm-host pumpkin-plugin-host; do
   args+=(--config "profile.release.package.$crate.codegen-units=$units"

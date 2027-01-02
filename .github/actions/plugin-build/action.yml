@@ -1,0 +1,36 @@
+name: Prepare a native plugin build
+description: Reuse the pinned WaterMelon source and Cargo output on a dedicated plugin runner.
+inputs:
+  host:
+    description: Checkout of the pinned WaterMelon revision, relative to GITHUB_WORKSPACE
+    required: true
+  plugin:
+    description: Plugin directory relative to GITHUB_WORKSPACE
+    default: .
+  profile:
+    description: release or development
+    default: release
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ inputs.plugin }}
+      env:
+        HOST: ${{ github.workspace }}/${{ inputs.host }}
+        PRESET: ${{ inputs.profile }}
+      run: |
+        set -euo pipefail
+        [[ $GITHUB_REF == refs/heads/main && $RUNNER_ENVIRONMENT == self-hosted ]]
+        [[ $CARGO_TARGET_DIR == "$HOME"/.cache/*/"$GITHUB_REPOSITORY_ID"/target ]]
+        if [[ -d $CARGO_TARGET_DIR ]] && (( $(du -sm "$CARGO_TARGET_DIR" | cut -f1) > 24576 )); then
+          rm -rf -- "$CARGO_TARGET_DIR"/{debug,release}/incremental
+          if (( $(du -sm "$CARGO_TARGET_DIR" | cut -f1) > 24576 )); then rm -rf -- "$CARGO_TARGET_DIR"; fi
+        fi
+        python3 "$GITHUB_ACTION_PATH/prepare.py"
+        if [[ -f "$HOST/crates/pumpkin-data/build.rs" && ! -e "$HOST/assets/datapack" ]]; then
+          pack="${CARGO_TARGET_DIR%/target}/pack-$(git -C "$HOST" rev-parse HEAD:crates/pumpkin-data/build.rs)-$(git -C "$HOST" rev-parse HEAD:assets/conventional_tags)"
+          mkdir -p "$pack"
+          ln -s "$pack" "$HOST/assets/datapack"
+        fi
+        echo 'CARGO_PROFILE_RELEASE_INCREMENTAL=true' >> "$GITHUB_ENV"
+        echo "WATERMELON_BENCHMARK=$GITHUB_ACTION_PATH/benchmark.sh" >> "$GITHUB_ENV"

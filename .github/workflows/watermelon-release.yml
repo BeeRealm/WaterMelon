@@ -14,9 +14,9 @@ on:
         default: "nightly"
         type: string
       profile:
-        description: "Major crates (nightly: incremental O3, fast: incremental O2, production: non-incremental O3)"
+        description: "Development: O1 artifact only. Fast: O2. Nightly: incremental O3. Production: O3."
         type: choice
-        options: [nightly, fast, production]
+        options: [development, nightly, fast, production]
         default: production
       benchmark:
         description: "Measure warm rebuilds and a small core edit without publishing"
@@ -24,14 +24,15 @@ on:
         default: false
 
 concurrency:
-  group: watermelon-release-linux-${{ inputs.benchmark && 'benchmark' || 'publish' }}
-  cancel-in-progress: ${{ !inputs.benchmark }}
+  group: watermelon-release-linux-${{ (inputs.benchmark || inputs.profile == 'development') && 'measure' || 'publish' }}
+  cancel-in-progress: ${{ !inputs.benchmark && inputs.profile != 'development' }}
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: '1.101.0'
   # Fast builds while keeping Bedrock, WASM, and all upstream features intact.
   CARGO_PROFILE_RELEASE_LTO: "off"
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
@@ -41,9 +42,8 @@ env:
 jobs:
   build_linux:
     name: Build WaterMelon (Linux x64-v3)
-    # Set repository variable WATERMELON_RUNNER=["self-hosted","linux","x64","beerealm"]
-    # to build on the BeeRealm dedicated server without burning org Actions minutes.
-    runs-on: ${{ fromJSON(vars.WATERMELON_RUNNER || '["ubuntu-26.04"]') }}
+    if: github.repository == 'BeeRealm/WaterMelon' && github.ref == 'refs/heads/master'
+    runs-on: ${{ fromJSON(vars.WATERMELON_RUNNER) }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -51,29 +51,16 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Setup Rust stable
+      - name: Use the native plugin toolchain
         run: |
-          if ! command -v cargo >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          else
-            rustup update stable && rustup default stable
-          fi
-
-      - uses: Swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
-        with:
-          key: watermelon-linux-x64-v3
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc -Vv
+          mold --version
 
       - name: Prepare persistent Cargo and datapack cache
-        if: runner.environment == 'self-hosted'
         run: bash .github/scripts/watermelon-cache.sh prepare
-
-      - name: Install mold linker
-        run: |
-          if ! command -v mold >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends mold
-          fi
 
       - name: Build release binary
         env:
@@ -81,7 +68,6 @@ jobs:
         run: bash .github/scripts/watermelon-build.sh
 
       - name: Save generated datapack
-        if: runner.environment == 'self-hosted'
         run: bash .github/scripts/watermelon-cache.sh save
 
       - uses: actions/upload-artifact@v4
@@ -94,12 +80,25 @@ jobs:
       - name: Package binary + checksum
         if: ${{ !inputs.benchmark }}
         run: |
-          cp "${CARGO_TARGET_DIR:-target}/release/pumpkin" dist/watermelon-X64-v3-Linux
+          cp "$CARGO_TARGET_DIR/release/pumpkin" dist/watermelon-X64-v3-Linux
           cd dist
           sha256sum watermelon-X64-v3-Linux > watermelon-X64-v3-Linux.sha256
+          printf '%s\n' "$GITHUB_SHA" "$PRESET" "$RUSTFLAGS" "$CARGO_PROFILE_RELEASE_LTO" > build.txt
+          rustc -Vv >> build.txt
+
+      - name: Save the exact host for plugin smoke tests or development
+        if: ${{ !inputs.benchmark }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: watermelon-${{ github.sha }}-${{ env.PRESET }}-${{ github.run_attempt }}
+          path: |
+            dist/watermelon-X64-v3-Linux*
+            dist/build.txt
+          retention-days: 14
+          if-no-files-found: error
 
       - name: Publish GitHub Release
-        if: ${{ !inputs.benchmark }}
+        if: ${{ !inputs.benchmark && env.PRESET != 'development' }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || 'nightly' }}
