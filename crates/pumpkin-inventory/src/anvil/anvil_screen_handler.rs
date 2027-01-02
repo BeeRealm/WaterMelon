@@ -743,10 +743,9 @@ mod tests {
         inventory.set_stack(1, book);
         handler.create_result(false);
         assert_eq!(handler.get_cost(), 5);
-        assert_eq!(
-            get_enchantments_for_crafting(&inventory.get_stack(2)),
-            vec![(&Enchantment::FIRE_ASPECT, 2)]
-        );
+        let result = inventory.get_stack(2);
+        assert_eq!(result.get_enchantment_level(&Enchantment::FIRE_ASPECT), 2);
+        assert_eq!(result.get_enchantment_level(&Enchantment::MENDING), 0);
     }
 
     #[test]

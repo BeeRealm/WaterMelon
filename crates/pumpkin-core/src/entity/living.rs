@@ -5377,14 +5377,24 @@ impl LivingEntity {
         damage: f32,
     ) {
         let target_pos = self.entity.pos.load();
-        // 1.8 takes the direction from the shooter, even after the hook passes the target.
+        // Use the shooter's direction, but keep the projectile as the direct source for plugins.
         if let Some(shooter) = cause
             && source.is_some_and(|s| is_classic_projectile(s.get_entity()))
-            && super::knockback::active().legacy_combat
         {
-            let delta = shooter.get_entity().pos.load() - target_pos;
-            self.knockback(caller, 0.4, delta.x, delta.z, Some(shooter), cause, damage);
-            return;
+            let profile = super::knockback::active();
+            if profile.legacy_combat {
+                let delta = shooter.get_entity().pos.load() - target_pos;
+                self.knockback(
+                    caller,
+                    profile.horizontal,
+                    delta.x,
+                    delta.z,
+                    source,
+                    cause,
+                    damage,
+                );
+                return;
+            }
         }
         let (dx, dz) = if let Some((x, z)) =
             source.and_then(|source| source.hurt_knockback_direction(&self.entity))

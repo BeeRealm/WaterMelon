@@ -11534,7 +11534,10 @@ mod tests {
             Entity, EntityBase,
             ai::test_support,
             knockback,
-            projectile::{ProjectileHit, egg::EggEntity, fishing_bobber::FishingBobberEntity},
+            projectile::{
+                ProjectileHit, egg::EggEntity, fishing_bobber::FishingBobberEntity,
+                snowball::SnowballEntity,
+            },
         };
         use pumpkin_data::{
             block_properties::{SlabType, WhiteWoolSlabLikeProperties},
@@ -11585,7 +11588,8 @@ mod tests {
             target.living_entity.get_last_damage_source(),
             Some((DamageType::THROWN, attacker.entity_id()))
         );
-        assert!(target.get_entity().velocity.load().z > 0.0);
+        let impulse = target.get_entity().velocity.load();
+        assert!(impulse.z > 0.0);
         let hook = cast();
         hook.on_hit(hit());
         assert_eq!(hook.hooked_id(), None);
@@ -11596,7 +11600,18 @@ mod tests {
         target.get_entity().velocity.store(Vector3::default());
         hook.on_hit(hit());
         assert_eq!(hook.hooked_id(), Some(target.entity_id()));
-        assert!(target.get_entity().velocity.load().z > 0.0);
+        assert_eq!(target.get_entity().velocity.load(), impulse);
+        target
+            .living_entity
+            .hurt_cooldown
+            .store(0, Ordering::Relaxed);
+        target.get_entity().velocity.store(Vector3::default());
+        let snowball = SnowballEntity::new_shot(
+            Entity::new(world.clone(), start, &EntityType::SNOWBALL),
+            attacker.get_entity(),
+        );
+        snowball.on_hit(hit());
+        assert_eq!(target.get_entity().velocity.load(), impulse);
         assert_eq!(target.living_entity.health.load(), 20.0);
 
         let chunk = ChunkData::empty_sync(0, 0);

@@ -896,13 +896,15 @@ impl EntityBase for FishingBobberEntity {
     }
 
     fn on_hit(&self, hit: ProjectileHit) {
+        let legacy = crate::entity::knockback::active().legacy_combat;
+        if legacy && hit.fire_hit_event(&self.entity) {
+            return;
+        }
         match hit {
             ProjectileHit::Entity {
                 entity, hit_pos, ..
             } => {
-                if entity.get_living_entity().is_some()
-                    && crate::entity::knockback::active().legacy_combat
-                {
+                if legacy && entity.get_living_entity().is_some() {
                     let owner = self.owner.get(&self.entity.world.load());
                     if !entity.damage_with_context(
                         entity.as_ref(),
