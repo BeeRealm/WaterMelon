@@ -72,7 +72,7 @@ use pumpkin_util::text::hover::HoverEvent;
 use pumpkin_util::version::JavaMinecraftVersion;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{
-    Arc, Weak,
+    Arc, OnceLock, Weak,
     atomic::{
         AtomicBool, AtomicI32, AtomicU8, AtomicU32,
         Ordering::{self, Relaxed},
@@ -1649,6 +1649,15 @@ impl RemovalReason {
 // IMPORTANT: have that 1 and not 0 because fetch_add returns previous value and 0 would be invalid
 static CURRENT_ID: AtomicI32 = AtomicI32::new(1);
 
+// Each native plugin links its own copy of this crate. The loader connects those
+// copies to the host counter before any plugin code can spawn entities.
+#[unsafe(no_mangle)]
+pub(crate) static PUMPKIN_ENTITY_IDS_V1: OnceLock<&'static AtomicI32> = OnceLock::new();
+
+pub(crate) fn entity_ids() -> &'static AtomicI32 {
+    PUMPKIN_ENTITY_IDS_V1.get().copied().unwrap_or(&CURRENT_ID)
+}
+
 /// Position, motion and packed rotation for spawn packets.
 struct SpawnState {
     pos: Vector3<f64>,
@@ -2235,7 +2244,7 @@ impl Entity {
     }
 
     pub fn reserve_ids(count: i32) -> i32 {
-        CURRENT_ID.fetch_add(count, Relaxed)
+        entity_ids().fetch_add(count, Relaxed)
     }
 
     pub fn from_uuid(

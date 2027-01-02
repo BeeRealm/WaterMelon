@@ -1,6 +1,6 @@
 use std::{
     any::Any,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, OnceLock, atomic::AtomicI32},
 };
 
 use libloading::Library;
@@ -37,6 +37,16 @@ impl PluginLoader for NativePluginLoader {
                     plugin_version: plugin_api_version,
                     server_version: PLUGIN_API_VERSION,
                 });
+            }
+
+            // Older plugins have no allocator slot. The host counter lives for the process.
+            // SAFETY: pumpkin-core exports this versioned symbol with this exact type.
+            unsafe {
+                if let Ok(slot) = library
+                    .get::<*const OnceLock<&'static AtomicI32>>(b"PUMPKIN_ENTITY_IDS_V1")
+                {
+                    (**slot).get_or_init(crate::entity::entity_ids);
+                }
             }
 
             // 2. Extract Metadata (METADATA)
