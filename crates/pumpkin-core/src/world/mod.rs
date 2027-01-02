@@ -3638,8 +3638,8 @@ impl World {
             return;
         };
         if matches!(player.client.as_ref(), ClientPlatform::Java(_)) {
-            self.broadcast_to_chunk_bedrock(
-                subject.chunk_pos.load(),
+            self.send_to_tracking_players_bedrock(
+                subject,
                 &CRemoveActor::new(VarLong(subject.entity_id.into())),
             );
         }
@@ -3650,7 +3650,6 @@ impl World {
             return;
         }
 
-        let (player_list, add_player) = subject.bedrock_spawn_packets();
         let remove = CRemoveActor::new(VarLong(subject.entity_id().into()));
 
         let Some(tracked) = self.entity_tracker.get_tracked_entity(subject.entity_id()) else {
@@ -3661,7 +3660,14 @@ impl World {
                 && let ClientPlatform::Bedrock(client) = recipient.client.as_ref()
             {
                 client.send_packet(&remove).await;
+                if !recipient.can_see_player(&subject.gameprofile.id) {
+                    continue;
+                }
+                let (player_list, add_player) = subject.bedrock_spawn_packets_for(Some(recipient));
                 client.send_packet(&player_list).await;
+                if !recipient.can_see_player(&subject.gameprofile.id) {
+                    continue;
+                }
                 client.send_packet(&add_player).await;
                 if !subject.tab_list_listed.load(Ordering::Relaxed)
                     && let Ok(data) =

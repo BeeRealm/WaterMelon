@@ -1164,7 +1164,7 @@ impl TrackedEntity {
                 }
             }
             ClientPlatform::Bedrock(client) => {
-                for link in vehicle.bedrock_actor_links() {
+                for link in vehicle.bedrock_actor_links_for(Some(&viewer.player)) {
                     let rider = link.rider_unique_id.0;
                     if rider_side && rider != i64::from(self.entity_id) {
                         continue;

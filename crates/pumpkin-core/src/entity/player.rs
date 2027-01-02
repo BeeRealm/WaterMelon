@@ -1600,6 +1600,13 @@ impl Player {
     /// Bedrock remote-player spawn -> the `PlayerList` entry must precede `AddPlayer`.
     #[must_use]
     pub fn bedrock_spawn_packets(&self) -> (CPlayerList, CAddPlayer) {
+        self.bedrock_spawn_packets_for(None)
+    }
+
+    pub(crate) fn bedrock_spawn_packets_for(
+        &self,
+        viewer: Option<&Player>,
+    ) -> (CPlayerList, CAddPlayer) {
         let entity = self.get_entity();
         let entity_id = i64::from(self.entity_id());
         let profile = &self.gameprofile;
@@ -1635,7 +1642,7 @@ impl Player {
                     walk_speed: 0.1,
                 }],
             },
-            actor_links: entity.bedrock_actor_links(),
+            actor_links: entity.bedrock_actor_links_for(viewer),
             passenger_of_block: None,
             device_id: String::new(),
             build_platform: BuildPlatform::Unknown,
@@ -10034,7 +10041,8 @@ impl EntityBase for Player {
         client: &crate::net::bedrock::BedrockClient,
         send: &mut dyn FnMut(bytes::Bytes),
     ) {
-        let (player_list, add_player) = self.bedrock_spawn_packets();
+        let viewer = client.player.load_full();
+        let (player_list, add_player) = self.bedrock_spawn_packets_for(viewer.as_ref().as_deref());
         let main_hand = pumpkin_protocol::bedrock::client::CMobEquipment {
             target_runtime_id: (self.entity_id() as u64).into(),
             item: (&self.inventory.held_item()).into(),

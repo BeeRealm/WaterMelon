@@ -1180,7 +1180,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             synced_properties: self
                 .get_mob()
                 .map_or_else(PropertySyncData::default, mob::Mob::mob_bedrock_properties),
-            actor_links: entity.bedrock_actor_links(),
+            actor_links: entity.bedrock_actor_links_for(client.player.load().as_ref().as_deref()),
             passenger_of_block: None,
         };
         if let Ok(data) = client.serialize_packet(&packet) {
@@ -2509,12 +2509,20 @@ impl Entity {
 
     #[must_use]
     pub fn bedrock_actor_links(&self) -> Vec<pumpkin_protocol::bedrock::client::common::ActorLink> {
+        self.bedrock_actor_links_for(None)
+    }
+
+    pub(crate) fn bedrock_actor_links_for(
+        &self,
+        viewer: Option<&Player>,
+    ) -> Vec<pumpkin_protocol::bedrock::client::common::ActorLink> {
         let Ok(passengers) = self.passengers.try_lock() else {
             return Vec::new();
         };
         passengers
             .iter()
             .enumerate()
+            .filter(|(_, p)| viewer.is_none_or(|v| v.can_see_entity(&p.get_entity().entity_uuid)))
             .map(
                 |(idx, p)| pumpkin_protocol::bedrock::client::common::ActorLink {
                     ridden_unique_id: VarLong(i64::from(self.entity_id)),
@@ -7100,9 +7108,9 @@ impl Entity {
             .is_some_and(|p| p.get_entity().entity_id == passenger_entity_id);
         let link_type = if is_controlling { 1 } else { 2 };
 
-        let passenger_ids: Vec<VarInt> = passengers
+        let passenger_ids: Vec<_> = passengers
             .iter()
-            .map(|p| VarInt(p.get_entity().entity_id))
+            .map(|p| (p.get_entity().entity_uuid, VarInt(p.get_entity().entity_id)))
             .collect();
         drop(passengers);
 
@@ -7133,11 +7141,10 @@ impl Entity {
         };
 
         let world = vehicle_entity.world.load();
-        let chunk_pos = vehicle_entity.chunk_pos.load();
-        world.broadcast_to_chunk_editioned(
-            chunk_pos,
-            &CSetPassengers::new(VarInt(vehicle_entity.entity_id), &passenger_ids),
-            &be_link,
+        vehicle_entity.send_passenger_list(
+            &passenger_ids,
+            Some((passenger_entity.entity_uuid, &be_link)),
+            None,
         );
 
         vehicle.on_passenger_added(passenger.as_ref(), is_first_passenger);
@@ -7205,6 +7212,47 @@ impl Entity {
         }
     }
 
+    // Java replaces all passengers; Bedrock changes one link. A hidden rider must
+    // not leak through a visible vehicle when another seat changes.
+    fn send_passenger_list(
+        &self,
+        riders: &[(Uuid, VarInt)],
+        link: Option<(Uuid, &pumpkin_protocol::bedrock::client::CSetActorLink)>,
+        dismounting: Option<&Player>,
+    ) {
+        let send = |viewer: &Player| {
+            if !viewer.can_see_entity(&self.entity_uuid) {
+                return;
+            }
+            if let Some(client) = viewer.client.java() {
+                let ids: Vec<_> = riders
+                    .iter()
+                    .filter_map(|(uuid, id)| viewer.can_see_entity(uuid).then_some(*id))
+                    .collect();
+                client.try_send_packet(&CSetPassengers::new(VarInt(self.entity_id), &ids));
+            } else if let Some(client) = viewer.client.bedrock()
+                && let Some((id, packet)) = link
+                && viewer.can_see_entity(&id)
+            {
+                client.try_enqueue_client_packet(packet);
+            }
+        };
+        if let Some(player) = dismounting {
+            send(player);
+        }
+        let chunk = self.chunk_pos.load();
+        for viewer in self.world.load().players.load().iter() {
+            if dismounting.is_none_or(|p| p.gameprofile.id != viewer.gameprofile.id)
+                && viewer
+                    .watched_section
+                    .load()
+                    .is_within_distance(chunk.x, chunk.y)
+            {
+                send(viewer);
+            }
+        }
+    }
+
     pub(crate) fn remove_passenger_on_disconnect(&self, passenger_id: i32) {
         let mut passengers = self
             .passengers
@@ -7220,9 +7268,9 @@ impl Entity {
             });
         let is_last_passenger = passengers.is_empty();
 
-        let passenger_ids: Vec<VarInt> = passengers
+        let passenger_ids: Vec<_> = passengers
             .iter()
-            .map(|passenger| VarInt(passenger.get_entity().entity_id))
+            .map(|p| (p.get_entity().entity_uuid, VarInt(p.get_entity().entity_id)))
             .collect();
         drop(passengers);
 
@@ -7237,10 +7285,12 @@ impl Entity {
             },
         };
 
-        self.world.load().broadcast_to_chunk_editioned(
-            self.chunk_pos.load(),
-            &CSetPassengers::new(VarInt(self.entity_id), &passenger_ids),
-            &be_unlink,
+        self.send_passenger_list(
+            &passenger_ids,
+            removed_passenger
+                .as_ref()
+                .map(|p| (p.get_entity().entity_uuid, &be_unlink)),
+            None,
         );
 
         if let Some(passenger) = removed_passenger
@@ -7298,14 +7348,12 @@ impl Entity {
                 });
             let is_last_passenger = passengers.is_empty();
 
-            let passenger_ids: Vec<VarInt> = passengers
+            let passenger_ids: Vec<_> = passengers
                 .iter()
-                .map(|p| VarInt(p.get_entity().entity_id))
+                .map(|p| (p.get_entity().entity_uuid, VarInt(p.get_entity().entity_id)))
                 .collect();
             (removed_passenger, passenger_ids, is_last_passenger)
         };
-
-        let chunk_pos = self.chunk_pos.load();
 
         if let Some((passenger, vehicle)) = removed_passenger {
             if let Some(this) = self.world.load().get_entity_by_id(self.entity_id) {
@@ -7348,7 +7396,6 @@ impl Entity {
             passenger_entity.send_bedrock_actor_data(&rider_meta);
 
             // Send CSetPassengers directly to the dismounting player before broadcasting it.
-            let passengers_packet = CSetPassengers::new(VarInt(self.entity_id), &passenger_ids);
             let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
                 link: pumpkin_protocol::bedrock::client::common::ActorLink {
                     ridden_unique_id: VarLong(i64::from(self.entity_id)),
@@ -7359,17 +7406,11 @@ impl Entity {
                     vehicle_angular_velocity: 0.0,
                 },
             };
-            if let Some(player) = passenger.get_player() {
-                player.try_enqueue_packet_editioned(&passengers_packet, &be_unlink);
-                world.broadcast_to_chunk_except_editioned(
-                    chunk_pos,
-                    &[player.get_entity().entity_uuid],
-                    &passengers_packet,
-                    &be_unlink,
-                );
-            } else {
-                world.broadcast_to_chunk_editioned(chunk_pos, &passengers_packet, &be_unlink);
-            }
+            self.send_passenger_list(
+                &passenger_ids,
+                Some((passenger_entity.entity_uuid, &be_unlink)),
+                passenger.get_player(),
+            );
 
             if !reposition {
                 return true;
@@ -7435,11 +7476,7 @@ impl Entity {
             true
         } else {
             // No passenger was removed, still need to broadcast the passenger list
-            let world = self.world.load();
-            world.broadcast_to_chunk(
-                chunk_pos,
-                &CSetPassengers::new(VarInt(self.entity_id), &passenger_ids),
-            );
+            self.send_passenger_list(&passenger_ids, None, None);
             false
         }
     }
