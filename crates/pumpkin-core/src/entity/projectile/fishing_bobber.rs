@@ -222,9 +222,10 @@ impl FishingBobberEntity {
         let Some(hooked) = world.get_entity_by_id(hooked_id) else {
             return Some(if on_ground { 2 } else { 0 });
         };
-        let delta = player.get_entity().pos.load() - self.entity.pos.load();
-        // Vanilla `pullEntity` skips entities whose movement the client owns.
-        if !hooked.is_client_authoritative() {
+        let pull =
+            hooked.get_player().is_none() || !crate::entity::knockback::active().legacy_combat;
+        if pull && !hooked.is_client_authoritative() {
+            let delta = player.get_entity().pos.load() - self.entity.pos.load();
             hooked.get_entity().add_velocity(delta * 0.1);
         }
         if let Some(item) = hooked.get_item_entity() {
@@ -235,11 +236,14 @@ impl FishingBobberEntity {
                 .item;
             Self::trigger_fished_item(player, caught);
         }
-        world.send_entity_status(
-            &self.entity,
-            EntityStatus::FishingRodReelIn,
-            ActorEventID::FishhookHookTime,
-        );
+        // A hooked Java player applies the pull locally on receiving this status.
+        if pull {
+            world.send_entity_status(
+                &self.entity,
+                EntityStatus::FishingRodReelIn,
+                ActorEventID::FishhookHookTime,
+            );
+        }
         let damage = if hooked.get_entity().entity_type == &EntityType::ITEM {
             3
         } else {
@@ -1047,6 +1051,81 @@ mod tests {
         assert!(hook.entity.is_removed());
         assert_eq!(uses(), 1);
         player.remove().await;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "run alone: switches the server-wide knockback profile"]
+    async fn legacy_reel_preserves_player_knockback() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::knockback;
+        use pumpkin_data::packet::CURRENT_MC_VERSION;
+        use pumpkin_protocol::MultiVersionJavaPacket;
+        use pumpkin_protocol::java::{
+            client::play::{CEntityStatus, CKeepAlive},
+            packet_decoder::TCPNetworkDecoder,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (fisher, _peer) = java_sound_recipient(&server, &world, "Fisher")?;
+        let (target, peer) = java_sound_recipient(&server, &world, "Target")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let rod = ItemStack::new(1, &Item::FISHING_ROD);
+        fisher.inventory().set_held_item(rod.clone());
+        let impulse = Vector3::new(0.0, 0.38, 0.45);
+        for (profile, expect_pull) in [("skywars", false), ("vanilla", true)] {
+            knockback::set_active(profile)?;
+            let entity = Entity::new(
+                world.clone(),
+                fisher.position(),
+                &EntityType::FISHING_BOBBER,
+            );
+            let hook = Arc::new(FishingBobberEntity::new(
+                entity,
+                &fisher,
+                0.0,
+                0.0,
+                0,
+                0,
+                Hand::Right,
+            ));
+            let id = hook.entity.entity_id;
+            assert!(world.spawn_entity(hook.clone()));
+            world
+                .entity_tracker
+                .get_tracked_entity(id)
+                .ok_or("missing hook")?
+                .add_pairing(&target);
+            hook.set_hooked_entity(Some(target.get_entity()));
+            target.get_entity().velocity.store(impulse);
+            assert_eq!(hook.reel_in(&fisher, &rod, Hand::Right), 5);
+            assert!(hook.entity.is_removed());
+            if !expect_pull {
+                assert_eq!(target.get_entity().velocity.load(), impulse);
+            }
+            let marker = i64::from(id);
+            assert!(
+                target
+                    .client
+                    .java()
+                    .ok_or("missing Java client")?
+                    .try_send_packet(&CKeepAlive::new(marker))
+            );
+            let packets = crate::entity::ai::test_support::read_java_packets_through_marker(
+                &mut decoder,
+                CURRENT_MC_VERSION,
+                marker,
+            )
+            .await?;
+            let pulled = packets.iter().any(|packet| {
+                packet.id == CEntityStatus::to_id(CURRENT_MC_VERSION)
+                    && packet.payload.starts_with(&id.to_be_bytes())
+                    && packet.payload.last() == Some(&(EntityStatus::FishingRodReelIn as u8))
+            });
+            assert_eq!(pulled, expect_pull, "{profile}");
+        }
         server.shutdown().await;
         Ok(())
     }
