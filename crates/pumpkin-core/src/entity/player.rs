@@ -11613,6 +11613,18 @@ mod tests {
         snowball.on_hit(hit());
         assert_eq!(target.get_entity().velocity.load(), impulse);
         assert_eq!(target.living_entity.health.load(), 20.0);
+        target
+            .living_entity
+            .set_attribute_base(&pumpkin_data::attributes::Attributes::ARMOR, 10.0);
+        let after_armor = || {
+            target.living_entity.get_damage_after_armor_absorb(
+                target.as_ref(),
+                10.0,
+                &DamageType::PLAYER_ATTACK,
+                None,
+            )
+        };
+        assert_eq!(after_armor(), 6.0);
 
         let chunk = ChunkData::empty_sync(0, 0);
         let slab = &Block::STONE_SLAB;
@@ -11645,6 +11657,7 @@ mod tests {
         knockback::set_active("vanilla")?;
         target.get_entity().refresh_dimensions();
         assert_eq!(target.get_entity().height(), 1.5);
+        assert_eq!(after_armor(), 8.0);
         server.shutdown().await;
         Ok(())
     }

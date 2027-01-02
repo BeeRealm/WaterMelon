@@ -261,7 +261,18 @@ pub trait BlockEntity: Any + Send + Sync {
     fn set_removed(&self, _world: &World) {}
 }
 
-fn block_entity_type_ids() -> &'static rustc_hash::FxHashMap<&'static str, u32> {
+/// These Java renderers only need a position and the type supplied by the block state.
+pub(crate) fn uses_empty_chunk_tag(id: u16) -> bool {
+    [
+        Block::CHEST.block_entity_type,
+        Block::TRAPPED_CHEST.block_entity_type,
+        Block::ENDER_CHEST.block_entity_type,
+        Block::END_PORTAL.block_entity_type,
+    ]
+    .contains(&id)
+}
+
+pub(crate) fn block_entity_type_ids() -> &'static rustc_hash::FxHashMap<&'static str, u32> {
     static IDS: std::sync::OnceLock<rustc_hash::FxHashMap<&'static str, u32>> =
         std::sync::OnceLock::new();
     IDS.get_or_init(|| {

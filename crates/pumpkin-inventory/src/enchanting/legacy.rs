@@ -5,7 +5,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
 
 // Legacy numeric IDs determine the iteration order of EnchantmentManager's Java HashMap.
-pub(super) const POOL: &[(usize, &Enchantment)] = &[
+const POOL: &[(usize, &Enchantment)] = &[
     (0, &Enchantment::PROTECTION),
     (1, &Enchantment::FIRE_PROTECTION),
     (2, &Enchantment::FEATHER_FALLING),
@@ -33,8 +33,30 @@ pub(super) const POOL: &[(usize, &Enchantment)] = &[
     (62, &Enchantment::LURE),
 ];
 
-pub(crate) fn supported(enchant: &Enchantment) -> bool {
-    POOL.iter().any(|&(_, entry)| entry == enchant)
+pub(crate) fn anvil_cost(enchant: &Enchantment) -> Option<i32> {
+    let (_, entry) = POOL.iter().find(|&&(_, entry)| entry == enchant)?;
+    Some(match entry.weight {
+        1 => 8,
+        2 => 4,
+        5 => 2,
+        10 => 1,
+        _ => return None,
+    })
+}
+
+pub(super) fn table_item(item: &Item) -> bool {
+    item == &Item::BOOK
+        || item == &Item::BOW
+        || item == &Item::FISHING_ROD
+        || item.has_tag(&tag::Item::MINECRAFT_ENCHANTABLE_ARMOR)
+        || item.has_tag(&tag::Item::MINECRAFT_SWORDS)
+        || digging_tool(item)
+}
+
+fn digging_tool(item: &Item) -> bool {
+    item.has_tag(&tag::Item::MINECRAFT_AXES)
+        || item.has_tag(&tag::Item::MINECRAFT_PICKAXES)
+        || item.has_tag(&tag::Item::MINECRAFT_SHOVELS)
 }
 
 pub(crate) fn accepts(enchant: &Enchantment, stack: &ItemStack, anvil: bool) -> bool {
@@ -46,9 +68,7 @@ pub(crate) fn accepts(enchant: &Enchantment, stack: &ItemStack, anvil: bool) -> 
         }
         "knockback" | "fire_aspect" | "looting" => item.has_tag(&tag::Item::MINECRAFT_SWORDS),
         "efficiency" | "silk_touch" | "fortune" => {
-            item.has_tag(&tag::Item::MINECRAFT_AXES)
-                || item.has_tag(&tag::Item::MINECRAFT_PICKAXES)
-                || item.has_tag(&tag::Item::MINECRAFT_SHOVELS)
+            digging_tool(item)
                 || (anvil && item == &Item::SHEARS && enchant != &Enchantment::FORTUNE)
         }
         "thorns" if !anvil => item.has_tag(&tag::Item::MINECRAFT_CHEST_ARMOR),

@@ -152,7 +152,7 @@ impl EnchantingTableScreenHandler {
                 .get_data_component::<EnchantableImpl>()
                 .map_or(0, |e| e.value);
 
-            if enchantability <= 0 {
+            if enchantability <= 0 || (self.legacy && !legacy::table_item(item.item)) {
                 for i in 0..3 {
                     self.level_requirements[i] = 0;
                     self.enchantment_id[i] = -1;
@@ -365,7 +365,11 @@ impl EnchantingTableScreenHandler {
 
             let (id, val) = WindowProperty::new(
                 EnchantmentTable::EnchantmentSeed,
-                (self.enchantment_seed & 0xFFFF) as i16,
+                (if self.legacy {
+                    self.enchantment_seed & !15
+                } else {
+                    self.enchantment_seed
+                }) as i16,
             )
             .into_tuple();
             sync_handler.update_property(&self.behaviour, id as i32, val as i32);
@@ -401,7 +405,8 @@ impl ScreenHandler for EnchantingTableScreenHandler {
         }
 
         let level_req = self.level_requirements[id as usize];
-        if (self.legacy && level_req <= 0)
+        if (self.legacy
+            && (level_req <= 0 || (!player.is_creative() && player.experience_level() < id + 1)))
             || (player.experience_level() < level_req && !player.is_creative())
         {
             return false;
@@ -423,7 +428,7 @@ impl ScreenHandler for EnchantingTableScreenHandler {
 
         if item_stack.is_empty()
             || item_stack.has_enchantments()
-            || (self.legacy && item_stack.item_count != 1)
+            || (self.legacy && (item_stack.item_count != 1 || !legacy::table_item(item_stack.item)))
         {
             return false;
         }

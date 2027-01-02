@@ -354,9 +354,14 @@ impl AnvilScreenHandler {
                     let mut is_any_enchantment_not_compatible = false;
 
                     for (enchantment, entry_level) in additional_enchantments {
-                        if self.legacy && !legacy::supported(enchantment) {
-                            continue;
-                        }
+                        let mut fee = if self.legacy {
+                            let Some(fee) = legacy::anvil_cost(enchantment) else {
+                                continue;
+                            };
+                            fee
+                        } else {
+                            enchantment.anvil_cost as i32
+                        };
                         let current = enchantments
                             .iter()
                             .find(|(e, _)| *e == enchantment)
@@ -402,7 +407,6 @@ impl AnvilScreenHandler {
                                 enchantments.push((enchantment, level));
                             }
 
-                            let mut fee = enchantment.anvil_cost as i32;
                             if using_book {
                                 fee = 1.max(fee / 2);
                             }
@@ -713,7 +717,7 @@ mod tests {
         inventory.set_stack(0, ItemStack::new(1, &Item::BOOK));
         inventory.set_stack(1, ItemStack::new(4, &Item::LAPIS_LAZULI));
         table.update_enchantments(&player);
-        assert_eq!(table.level_requirements[2], 30);
+        assert_eq!(table.level_requirements, [8, 13, 30]);
         let clue = (table.enchantment_id[2], table.enchantment_level[2]);
         assert!(table.on_button_click(&player, 2));
         let book = inventory.get_stack(0);
@@ -722,6 +726,10 @@ mod tests {
         assert!(enchants.iter().any(|(e, l)| (i32::from(e.id), *l) == clue));
         assert_eq!(inventory.get_stack(1).item_count, 1);
         assert_eq!(player.experience_level(), 37);
+        inventory.set_stack(0, ItemStack::new(1, &Item::IRON_HOE));
+        table.update_enchantments(&player);
+        assert_eq!(table.level_requirements, [0; 3]);
+        assert!(!table.on_button_click(&player, 0));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use super::light;
 use super::util::write_compound_nbt;
-use pumpkin_data::BlockId;
+use crate::block::entities::{block_entity_type_ids, uses_empty_chunk_tag};
 use pumpkin_data::block_properties::{TrialSpawnerLikeProperties, TrialSpawnerState};
 use pumpkin_data::packet::clientbound::play::LEVEL_CHUNK_WITH_LIGHT;
 use pumpkin_nbt::compound::NbtCompound;
@@ -182,21 +182,18 @@ impl CChunkData<'_> {
                 .lock()
                 .map_err(|_| WritingError::Message("block_entities lock poisoned".into()))?;
             for (pos, nbt) in block_entities.iter() {
-                if matches!(
-                    nbt.get_string("id")
-                        .map(|id| id.strip_prefix("minecraft:").unwrap_or(id)),
-                    Some("chest" | "trapped_chest" | "ender_chest" | "end_portal")
-                ) {
+                let Some(&id) = nbt
+                    .get_string("id")
+                    .and_then(|id| id.rsplit(':').next())
+                    .and_then(|name| block_entity_type_ids().get(name))
+                else {
+                    continue;
+                };
+                if uses_empty_chunk_tag(id as u16) {
                     continue;
                 }
                 count += 1;
-                let id = nbt.get_string("id").map_or(0, |id_str| {
-                    let name = id_str.split(':').next_back().unwrap_or(id_str);
-                    pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
-                        .iter()
-                        .position(|&n| n == name)
-                        .unwrap_or(0)
-                });
+                let id = id as usize;
                 if matches!(
                     nbt.get_string("id"),
                     Some(
@@ -270,10 +267,7 @@ fn write_render_entities(
     base_y: i32,
 ) -> Result<i32, WritingError> {
     let renders = |state: pumpkin_data::BlockStateId| {
-        matches!(
-            state.to_block().id,
-            BlockId::CHEST | BlockId::TRAPPED_CHEST | BlockId::ENDER_CHEST | BlockId::END_PORTAL
-        )
+        uses_empty_chunk_tag(state.to_block().block_entity_type)
     };
     if !palette.contains_matching(renders) {
         return Ok(0);
@@ -403,10 +397,18 @@ mod tests {
     #[test]
     fn chest_and_portal_render_without_saved_tags() -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::Block;
+        use pumpkin_data::block_properties::{ChestLikeProperties, ChestType};
         let chunk = ChunkData::empty(-1, 2);
         let section = &chunk.section;
-        section.set_block_absolute_y(15, 64, 2, Block::CHEST.default_state.id);
+        let mut props = ChestLikeProperties::from_state_id(Block::CHEST.default_state.id);
+        props.r#type = ChestType::Left;
+        section.set_block_absolute_y(14, 64, 2, props.to_state_id(&Block::CHEST));
+        props.r#type = ChestType::Right;
+        section.set_block_absolute_y(15, 64, 2, props.to_state_id(&Block::CHEST));
         section.set_block_absolute_y(0, 65, 1, Block::END_PORTAL.default_state.id);
+        section.set_block_absolute_y(1, 65, 1, Block::TRAPPED_CHEST.default_state.id);
+        section.set_block_absolute_y(2, 65, 1, Block::ENDER_CHEST.default_state.id);
+        section.set_block_absolute_y(3, 65, 1, Block::COPPER_CHEST.default_state.id);
         let mut stale = NbtCompound::new();
         stale.put_string("id", "minecraft:chest".into());
         stale.put_string("Items", "private".into());
@@ -419,7 +421,10 @@ mod tests {
         let mut buf = Vec::new();
         CChunkData::new(&chunk, &biomes, true)
             .write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_4_1)?;
-        let entries = [2, 0xf2, 0, 64, 1, 10, 0, 0x01, 0, 65, 14, 10, 0];
+        let entries = [
+            6, 0xe2, 0, 64, 1, 10, 0, 0xf2, 0, 64, 1, 10, 0, 0x01, 0, 65, 14, 10, 0, 0x11, 0, 65,
+            2, 10, 0, 0x21, 0, 65, 3, 10, 0, 0x31, 0, 65, 1, 10, 0,
+        ];
         assert!(buf.windows(entries.len()).any(|bytes| bytes == entries));
         assert!(!buf.windows(7).any(|bytes| bytes == b"private"));
         Ok(())
