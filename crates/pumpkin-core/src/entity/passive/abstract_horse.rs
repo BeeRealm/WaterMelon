@@ -51,6 +51,7 @@ use crate::entity::player::Player;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::r#type::from_type;
 use crate::entity::{Entity, EntityBase};
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 
 pub const FLAG_TAME: i8 = 2;
@@ -88,7 +89,7 @@ pub enum RiddenStep {
 pub struct AbstractHorseData {
     flags: AtomicI8,
     temper: AtomicI32,
-    owner: AtomicCell<Option<Uuid>>,
+    owner: SharedCell<Option<Uuid>>,
     has_chest: AtomicBool,
     inventory: Mutex<Arc<SimpleInventory>>,
     mouth_counter: AtomicI32,
@@ -104,7 +105,7 @@ impl Default for AbstractHorseData {
         Self {
             flags: AtomicI8::default(),
             temper: AtomicI32::default(),
-            owner: AtomicCell::default(),
+            owner: SharedCell::default(),
             has_chest: AtomicBool::default(),
             inventory: Mutex::new(Arc::new(SimpleInventory::new(0))),
             mouth_counter: AtomicI32::default(),

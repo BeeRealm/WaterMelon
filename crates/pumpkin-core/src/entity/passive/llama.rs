@@ -48,6 +48,7 @@ use crate::entity::{
     player::Player,
     projectile::llama_spit::LlamaSpitEntity,
 };
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 
 const MAX_STRENGTH: i32 = 5;
@@ -79,8 +80,8 @@ pub struct LlamaEntity {
     strength: AtomicI32,
     variant: AtomicCell<LlamaVariant>,
     did_spit: AtomicBool,
-    caravan_head: AtomicCell<Option<i32>>,
-    caravan_tail: AtomicCell<Option<i32>>,
+    caravan_head: SharedCell<Option<i32>>,
+    caravan_tail: SharedCell<Option<i32>>,
 }
 
 impl LlamaEntity {
@@ -98,8 +99,8 @@ impl LlamaEntity {
             strength: AtomicI32::new(0),
             variant: AtomicCell::new(LlamaVariant::DEFAULT),
             did_spit: AtomicBool::new(false),
-            caravan_head: AtomicCell::new(None),
-            caravan_tail: AtomicCell::new(None),
+            caravan_head: SharedCell::new(None),
+            caravan_tail: SharedCell::new(None),
         });
         llama.register_goals();
         llama

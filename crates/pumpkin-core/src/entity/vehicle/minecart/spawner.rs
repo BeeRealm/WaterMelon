@@ -1,4 +1,4 @@
-use arc_swap::ArcSwap;
+use pumpkin_util::snapshot::SharedArc;
 use pumpkin_data::entity::EntityStatus;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
@@ -6,11 +6,11 @@ use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use crate::{block::entities::mob_spawner::BaseSpawner, entity::Entity};
 
 /// Vanilla `MinecartSpawner`.
-pub(super) struct SpawnerMinecart(ArcSwap<BaseSpawner>);
+pub(super) struct SpawnerMinecart(SharedArc<BaseSpawner>);
 
 impl SpawnerMinecart {
     pub(super) fn new() -> Self {
-        Self(ArcSwap::from_pointee(BaseSpawner::new(None)))
+        Self(SharedArc::from_pointee(BaseSpawner::new(None)))
     }
 
     pub(super) fn tick(&self, entity: &Entity) {

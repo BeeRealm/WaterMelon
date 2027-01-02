@@ -1397,7 +1397,7 @@ async fn bedrock_viewer(
         GameProfile {
             id: uuid::Uuid::from_u128(id),
             name: "Observer".to_owned(),
-            properties: arc_swap::ArcSwap::default(),
+            properties: pumpkin_util::snapshot::SharedArc::default(),
             profile_actions: None,
         },
         PlayerConfig::default(),

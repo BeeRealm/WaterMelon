@@ -1,3 +1,4 @@
+use crate::shared_cell::SharedCell;
 use crate::world::dragon_fight::DragonFight;
 use crate::{
     enchantment::EnchantmentHelper,
@@ -51,8 +52,8 @@ pub struct EnderDragonEntity {
     dragon_death_time: AtomicI32,
     sitting_damage_received: AtomicCell<f32>,
     nearest_crystal: Mutex<Option<Weak<dyn EntityBase>>>,
-    fight_origin: AtomicCell<BlockPos>,
-    pub(crate) summoning_crystal: AtomicCell<Option<Uuid>>,
+    fight_origin: SharedCell<BlockPos>,
+    pub(crate) summoning_crystal: SharedCell<Option<Uuid>>,
     phase_manager: PhaseManager,
     phase: AtomicCell<EnderDragonPhase>,
     yaw_rot_accel: Mutex<f32>,
@@ -77,8 +78,8 @@ impl EnderDragonEntity {
             dragon_death_time: AtomicI32::default(),
             sitting_damage_received: AtomicCell::default(),
             nearest_crystal: Mutex::default(),
-            summoning_crystal: AtomicCell::default(),
-            fight_origin: AtomicCell::new(BlockPos::new(0, 0, 0)),
+            summoning_crystal: SharedCell::default(),
+            fight_origin: SharedCell::new(BlockPos::new(0, 0, 0)),
             phase_manager: PhaseManager::new(),
             phase: AtomicCell::new(EnderDragonPhase::Hovering),
             yaw_rot_accel: Mutex::default(),

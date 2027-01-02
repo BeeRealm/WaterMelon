@@ -2,7 +2,6 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::banner_pattern::BannerPattern;
 use pumpkin_data::data_component::DataComponent;
@@ -30,6 +29,7 @@ use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::item::ItemEntity;
 use crate::entity::mob::Mob;
 use crate::entity::mob::patrol::{PatrolData, PatrollingMonster};
+use crate::shared_cell::SharedCell;
 use crate::world::raid::Raid;
 
 #[must_use]
@@ -136,7 +136,7 @@ pub struct RaiderData {
     pub can_join_raid: AtomicBool,
     pub ticks_outside_raid: AtomicI32,
     pub is_celebrating: AtomicBool,
-    pub raid_id: AtomicCell<Option<i32>>,
+    pub raid_id: SharedCell<Option<i32>>,
 }
 
 impl Default for RaiderData {
@@ -147,7 +147,7 @@ impl Default for RaiderData {
             can_join_raid: AtomicBool::new(false),
             ticks_outside_raid: AtomicI32::new(0),
             is_celebrating: AtomicBool::new(false),
-            raid_id: AtomicCell::new(None),
+            raid_id: SharedCell::new(None),
         }
     }
 }

@@ -3,7 +3,6 @@ use std::sync::{
     atomic::{AtomicBool, AtomicI64, Ordering},
 };
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockState;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::{CustomNameImpl, EquipmentSlot, PotionContentsImpl};
@@ -36,6 +35,7 @@ use crate::entity::{
     player::{Player, advancement::trigger::AdvancementTrigger},
 };
 
+use crate::shared_cell::SharedCell;
 use crate::world::game_event::GameEventListener;
 
 mod ai;
@@ -53,7 +53,7 @@ pub struct AllayEntity {
     dancing: AtomicBool,
     duplication_cooldown: AtomicI64,
     inventory: Mutex<ItemStack>,
-    jukebox_pos: AtomicCell<Option<BlockPos>>,
+    jukebox_pos: SharedCell<Option<BlockPos>>,
     vibration: Mutex<vibration::VibrationData>,
     noteblock_chunk: Mutex<Option<chunk_loading::NoteBlockChunk>>,
 }
@@ -79,7 +79,7 @@ impl AllayEntity {
             dancing: AtomicBool::new(false),
             duplication_cooldown: AtomicI64::new(0),
             inventory: Mutex::new(ItemStack::EMPTY.clone()),
-            jukebox_pos: AtomicCell::new(None),
+            jukebox_pos: SharedCell::new(None),
             vibration: Mutex::new(vibration::VibrationData::default()),
             noteblock_chunk: Mutex::new(None),
         })

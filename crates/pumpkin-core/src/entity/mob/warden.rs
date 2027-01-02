@@ -47,6 +47,7 @@ use crate::entity::{
     Entity, EntityBase,
     mob::{Mob, MobEntity},
 };
+use crate::shared_cell::SharedCell;
 use crate::world::{World, entity_tracker::PendingActorData};
 
 const EMERGE_DURATION: i32 = 134;
@@ -115,7 +116,7 @@ enum PoseExit {
 }
 
 pub struct WardenEntity {
-    pose_exit: crossbeam::atomic::AtomicCell<Option<PoseExit>>,
+    pose_exit: SharedCell<Option<PoseExit>>,
     eye_offset: f32,
     listener: Mutex<listener::Listener>,
     heartbeat_interval: AtomicI32,
@@ -153,7 +154,7 @@ impl WardenEntity {
             Some(|kind| kind != &EntityType::WARDEN && kind != &EntityType::ARMOR_STAND);
         Arc::new(Self {
             mob_entity,
-            pose_exit: crossbeam::atomic::AtomicCell::new(None),
+            pose_exit: SharedCell::new(None),
             eye_offset,
             listener: Mutex::default(),
             anger: Mutex::default(),

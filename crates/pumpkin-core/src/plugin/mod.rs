@@ -1,4 +1,4 @@
-use arc_swap::ArcSwap;
+use pumpkin_util::snapshot::SharedArc;
 use futures::{FutureExt, future::join_all};
 use loader::{HashedPluginData, LoaderError, PluginLoader, native::NativePluginLoader};
 use pumpkin_config::PluginsConfig;
@@ -62,7 +62,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 19;
+pub const PLUGIN_API_VERSION: u32 = 20;
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -560,7 +560,7 @@ pub struct PluginManager {
     plugins: SyncRwLock<Vec<LoadedPlugin>>,
     next_plugin_token: AtomicU64,
     loaders: RwLock<Vec<RegisteredLoader>>,
-    pub handlers: Arc<ArcSwap<HandlerMap>>,
+    pub handlers: Arc<SharedArc<HandlerMap>>,
     pub java_versions: Arc<JavaVersions>,
     pub bedrock_versions: Arc<BedrockVersions>,
     unloaded_files: RwLock<HashSet<PathBuf>>,
@@ -650,7 +650,7 @@ impl PluginManager {
             plugins: SyncRwLock::new(Vec::new()),
             next_plugin_token: AtomicU64::new(0),
             loaders: RwLock::new(loaders),
-            handlers: Arc::new(ArcSwap::from_pointee(HashMap::new())),
+            handlers: Arc::new(SharedArc::from_pointee(HashMap::new())),
             java_versions: Arc::new(JavaVersions::new()),
             bedrock_versions: Arc::new(BedrockVersions::new()),
             unloaded_files: RwLock::new(HashSet::new()),

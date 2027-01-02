@@ -6,7 +6,7 @@ use crate::{
     },
     server::Server,
 };
-use arc_swap::ArcSwap;
+use pumpkin_util::snapshot::SharedArc;
 use bytes::Bytes;
 use pumpkin_world::level::SyncChunk;
 use std::{
@@ -116,7 +116,7 @@ pub struct GameProfile {
     pub id: Uuid,
     pub name: String,
     #[serde(deserialize_with = "from_vec")]
-    pub properties: ArcSwap<Vec<Property>>,
+    pub properties: SharedArc<Vec<Property>>,
     #[serde(rename = "profileActions")]
     pub profile_actions: Option<Vec<ProfileAction>>,
 }
@@ -126,18 +126,18 @@ impl Clone for GameProfile {
         Self {
             id: self.id,
             name: self.name.clone(),
-            properties: ArcSwap::new(self.properties.load().clone()),
+            properties: SharedArc::new(self.properties.load_full()),
             profile_actions: self.profile_actions.clone(),
         }
     }
 }
 
-fn from_vec<'de, D>(deserializer: D) -> Result<ArcSwap<Vec<Property>>, D::Error>
+fn from_vec<'de, D>(deserializer: D) -> Result<SharedArc<Vec<Property>>, D::Error>
 where
     D: Deserializer<'de>,
 {
     let v = Vec::<Property>::deserialize(deserializer)?;
-    Ok(ArcSwap::new(Arc::new(v)))
+    Ok(SharedArc::new(Arc::new(v)))
 }
 
 /// Mirrors vanilla `UUIDUtil.createOfflinePlayerUUID`: `UUID.nameUUIDFromBytes` (MD5, version 3) of `"OfflinePlayer:" + name`.

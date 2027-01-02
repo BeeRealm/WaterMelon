@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::entity::EntityBase;
 use crate::entity::mob::has_game_event_listener;
 use crate::entity::player::Player;
-use crossbeam::atomic::AtomicCell;
+use crate::shared_cell::SharedCell;
 
 type Registry = Vec<Arc<dyn EntityBase>>;
 type PlayerRegistry = Vec<Arc<Player>>;
@@ -69,7 +69,7 @@ struct Index {
     uuids: FxHashMap<Uuid, usize>,
     ranges: Vec<Option<CellRange>>,
     /// Copy of each entity's bounds, so exact tests skip the entity itself.
-    bounds: Vec<AtomicCell<BoundingBox>>,
+    bounds: Vec<SharedCell<BoundingBox>>,
     types: Vec<&'static EntityType>,
     /// Mobs with game event listeners, in list order.
     listeners: Vec<usize>,
@@ -107,7 +107,7 @@ impl Index {
                 mob.collect_sub_entities(&mut self.parts);
             }
             let bounds = entity.bounding_box.load();
-            self.bounds.push(AtomicCell::new(bounds));
+            self.bounds.push(SharedCell::new(bounds));
             let range = Self::entity_range(&bounds);
             self.ranges.push(range);
             self.insert(slot, range);
@@ -208,7 +208,7 @@ struct PlayerIndex {
     slots: FxHashMap<i32, usize>,
     uuids: FxHashMap<Uuid, usize>,
     ranges: Vec<Option<CellRange>>,
-    bounds: Vec<AtomicCell<BoundingBox>>,
+    bounds: Vec<SharedCell<BoundingBox>>,
     cells: FxHashMap<Cell, Vec<usize>>,
     oversized: Vec<usize>,
 }
@@ -230,7 +230,7 @@ impl PlayerIndex {
             self.slots.insert(entity.entity_id, slot);
             self.uuids.entry(player.gameprofile.id).or_insert(slot);
             let bounds = entity.bounding_box.load();
-            self.bounds.push(AtomicCell::new(bounds));
+            self.bounds.push(SharedCell::new(bounds));
             let range = Index::entity_range(&bounds);
             self.ranges.push(range);
             self.insert(slot, range);
@@ -491,7 +491,7 @@ impl EntityIndex {
         Some(registry[slot].clone())
     }
 
-    pub fn set_bounds(&self, entity_id: i32, bounds: &AtomicCell<BoundingBox>, area: BoundingBox) {
+    pub fn set_bounds(&self, entity_id: i32, bounds: &SharedCell<BoundingBox>, area: BoundingBox) {
         let index = self
             .inner
             .read()
@@ -521,7 +521,7 @@ impl EntityIndex {
     pub fn set_player_bounds(
         &self,
         entity_id: i32,
-        bounds: &AtomicCell<BoundingBox>,
+        bounds: &SharedCell<BoundingBox>,
         area: BoundingBox,
     ) {
         let index = self

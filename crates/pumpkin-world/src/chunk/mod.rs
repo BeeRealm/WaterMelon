@@ -152,7 +152,7 @@ impl ChunkStructureBounds {
     }
 }
 
-pub type StructureSpawnCache = arc_swap::ArcSwapOption<StructureSpawnBounds>;
+pub type StructureSpawnCache = pumpkin_util::snapshot::SharedArcOption<StructureSpawnBounds>;
 
 pub struct StructureSpawnBounds {
     // Generated bounds describe actual pieces. Reconstructed bounds depend on the active generator.
@@ -929,7 +929,7 @@ impl ChunkData {
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(NbtCompound::new()),
-            structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
+            structure_spawn_bounds: StructureSpawnCache::empty(),
         }
     }
 

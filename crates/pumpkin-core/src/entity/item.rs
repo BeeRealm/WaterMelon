@@ -2,6 +2,7 @@ use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::player::statistics::StatisticCategory;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::server::Server;
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 use core::f32;
 use pumpkin_data::damage::DamageType;
@@ -40,7 +41,7 @@ pub struct ItemEntity {
     entity: Entity,
     /// Vanilla `ItemEntity.age`, NBT `Age` as a short.
     item_age: AtomicI32,
-    thrower: crossbeam::atomic::AtomicCell<Option<uuid::Uuid>>,
+    thrower: SharedCell<Option<uuid::Uuid>>,
     // These cannot be atomic values because we mutate their state based on what they are; we run
     // into the ABA problem
     item_stack: Mutex<ItemStack>,
@@ -118,7 +119,7 @@ impl ItemEntity {
             entity,
             item_stack: Mutex::new(item_stack),
             item_age: AtomicI32::new(0),
-            thrower: crossbeam::atomic::AtomicCell::new(None),
+            thrower: SharedCell::new(None),
             pickup_delay: AtomicI32::new(i32::from(Self::DEFAULT_PICKUP_DELAY)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
@@ -140,7 +141,7 @@ impl ItemEntity {
             entity,
             item_stack: Mutex::new(item_stack),
             item_age: AtomicI32::new(0),
-            thrower: crossbeam::atomic::AtomicCell::new(None),
+            thrower: SharedCell::new(None),
             pickup_delay: AtomicI32::new(i32::from(pickup_delay)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
@@ -154,7 +155,7 @@ impl ItemEntity {
             entity,
             item_stack: Mutex::new(ItemStack::new(1, &pumpkin_data::item::Item::AIR)),
             item_age: AtomicI32::new(0),
-            thrower: crossbeam::atomic::AtomicCell::new(None),
+            thrower: SharedCell::new(None),
             pickup_delay: AtomicI32::new(0),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),

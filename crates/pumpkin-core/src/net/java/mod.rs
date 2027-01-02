@@ -87,8 +87,8 @@ pub enum Enqueued {
     Tracked(oneshot::Receiver<bool>),
 }
 
-use arc_swap::ArcSwap;
 use pending::PendingConnection;
+use pumpkin_util::snapshot::SharedArc;
 
 use crate::entity::player::{InboundPacket, Player};
 use crate::net::chunk_sender::{ChunkSendOutcome, DeliveryFailure};
@@ -98,6 +98,7 @@ use crate::net::{
 use crate::plugin::api::events::world::chunk_send::ChunkSend;
 use crate::plugin::player::player_custom_payload::PlayerCustomPayloadEvent;
 use crate::plugin::server::packet::{PacketSentEvent, monotonic_nanos_since_epoch};
+use crate::shared_cell::SharedCell;
 use crate::{error::PumpkinError, server::Server};
 
 /// Packet id followed by its payload, as the outgoing writer expects it.
@@ -180,18 +181,18 @@ pub struct JavaClient {
     pub version: AtomicCell<JavaMinecraftVersion>,
     /// The client's game profile information. Direct field (lock-free).
     pub gameprofile: GameProfile,
-    /// The client's configuration settings. Lock-free `ArcSwap`.
-    pub config: ArcSwap<PlayerConfig>,
+    /// The client's configuration settings.
+    pub config: SharedArc<PlayerConfig>,
     /// The Address used to connect to the Server, Sent in the Handshake. Direct field.
     pub server_address: String,
     /// The current connection state of the client (e.g., Handshaking, Status, Play).
     pub connection_state: AtomicCell<ConnectionState>,
     /// The client's IP address. Direct field (lock-free).
     pub address: SocketAddr,
-    /// The client's brand or modpack information. Lock-free `ArcSwap`.
-    pub brand: ArcSwap<Option<String>>,
-    /// Associated player reference. Lock-free `ArcSwap`.
-    pub player: ArcSwap<Option<Arc<Player>>>,
+    /// The client's brand or modpack information.
+    pub brand: SharedArc<Option<String>>,
+    /// Associated player reference.
+    pub player: SharedArc<Option<Arc<Player>>>,
     pub(crate) spawn_pending: AtomicBool,
     pub(crate) join_event: AtomicCell<JoinEventState>,
     pub(crate) world_transfers: TaskTracker,
@@ -221,9 +222,9 @@ pub struct JavaClient {
     /// The keep alive packet payload we send. The client should respond with the same id.
     pub keep_alive_id: AtomicCell<i64>,
     /// The last time we sent a keep alive packet.
-    pub last_keep_alive_time: AtomicCell<Instant>,
+    pub last_keep_alive_time: SharedCell<Instant>,
     /// The last time any packet was received from the client.
-    pub last_packet_time: AtomicCell<Instant>,
+    pub last_packet_time: SharedCell<Instant>,
     /// Recent in-flight keep alive IDs with their sent timestamps.
     pub pending_keep_alives: std::sync::Mutex<Vec<(i64, Instant)>>,
 
@@ -234,11 +235,11 @@ pub struct JavaClient {
     /// Packet rate limiter for incoming client packets.
     pub packet_limiter: PacketRateLimiter,
     /// ID of the last vehicle ridden by this player.
-    pub last_vehicle_id: AtomicCell<Option<i32>>,
+    pub last_vehicle_id: SharedCell<Option<i32>>,
     /// Vanilla `dropSpamThrottler`: creative item drops, raised per drop and lowered each tick.
     pub drop_spam_count: AtomicI32,
     /// Vanilla `vehicleFirstGood*`: the controlled vehicle's position at the start of the tick.
-    pub vehicle_first_good_pos: AtomicCell<pumpkin_util::math::vector3::Vector3<f64>>,
+    pub vehicle_first_good_pos: SharedCell<pumpkin_util::math::vector3::Vector3<f64>>,
     /// Whether the player was floating on their last move packet.
     pub client_is_floating: AtomicBool,
     /// Consecutive ticks the player has been floating on foot.
@@ -251,7 +252,7 @@ pub struct JavaClient {
     suspend_flushing: Arc<AtomicBool>,
     /// Set by the outgoing writer while it runs a `PacketSentEvent` transform.
     writer_in_transform: Arc<AtomicBool>,
-    bucket_click: AtomicCell<Option<play::use_item::BucketClick>>,
+    bucket_click: SharedCell<Option<play::use_item::BucketClick>>,
     pending_bucket: std::sync::Mutex<Option<play::use_item::PendingBucket>>,
 }
 
@@ -274,7 +275,7 @@ impl JavaClient {
         Self {
             id: pending.id,
             gameprofile,
-            config: ArcSwap::from_pointee(config),
+            config: SharedArc::from_pointee(config),
             server_address: pending.server_address,
             address: pending.address,
             connection_state: pending.connection_state,
@@ -290,22 +291,22 @@ impl JavaClient {
             version: pending.version,
             network_writer: std::sync::Mutex::new(Some(pending.network_writer)),
             network_reader: std::sync::Mutex::new(Some(pending.network_reader)),
-            brand: ArcSwap::from_pointee(pending.brand),
-            player: ArcSwap::from_pointee(None),
+            brand: SharedArc::from_pointee(pending.brand),
+            player: SharedArc::from_pointee(None),
             wait_for_keep_alive: AtomicBool::new(false),
             received_movement_this_tick: AtomicBool::new(false),
             keep_alive_id: AtomicCell::new(0),
-            last_keep_alive_time: AtomicCell::new(Instant::now()),
-            last_packet_time: AtomicCell::new(Instant::now()),
+            last_keep_alive_time: SharedCell::new(Instant::now()),
+            last_packet_time: SharedCell::new(Instant::now()),
             pending_keep_alives: std::sync::Mutex::new(Vec::new()),
-            bucket_click: AtomicCell::new(None),
+            bucket_click: SharedCell::new(None),
             pending_bucket: std::sync::Mutex::new(None),
             packet_sequence: AtomicI32::new(-1),
             pending_block_entity_resync: std::sync::Mutex::new(Vec::new()),
             packet_limiter: pending.packet_limiter,
-            last_vehicle_id: AtomicCell::new(None),
+            last_vehicle_id: SharedCell::new(None),
             drop_spam_count: AtomicI32::new(0),
-            vehicle_first_good_pos: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
+            vehicle_first_good_pos: SharedCell::new(pumpkin_util::math::vector3::Vector3::default()),
             client_is_floating: AtomicBool::new(false),
             above_ground_tick_count: AtomicI32::new(0),
             client_vehicle_is_floating: AtomicBool::new(false),
@@ -530,6 +531,17 @@ impl JavaClient {
 
     /// Sends chunks and reports a chunk as delivered once the writer confirms it.
     pub async fn send_chunks(&self, chunks: &[SyncChunk]) -> ChunkSendOutcome {
+        self.send_chunks_if(chunks, || true).await
+    }
+
+    /// A resend can outlive the viewer's membership while plugins, the encoder
+    /// or the socket writer are running. Finish an opened batch even if a
+    /// transfer supersedes it, but stop queueing the old world's chunk data.
+    pub(crate) async fn send_chunks_if(
+        &self,
+        chunks: &[SyncChunk],
+        current: impl Fn() -> bool + Clone + Send + 'static,
+    ) -> ChunkSendOutcome {
         let mut outcome = ChunkSendOutcome::default();
         // A handler calling back into this client cannot wait for its own writer. Checked
         // before `ChunkSend` and the encoding, which the retry would repeat. Unreported
@@ -548,7 +560,7 @@ impl JavaClient {
 
         let valid_chunks = ChunkSend::filter(&server, &world, chunks).await;
         outcome.record_cancelled(chunks, &valid_chunks);
-        if valid_chunks.is_empty() {
+        if valid_chunks.is_empty() || !current() {
             return outcome;
         }
         let valid_positions: Vec<_> = valid_chunks
@@ -595,8 +607,14 @@ impl JavaClient {
             return outcome;
         }
 
+        if !current() {
+            return outcome;
+        }
         let uses_chunk_batches = self.version.load() >= JavaMinecraftVersion::V_1_20_2;
-        if let Err(failure) = self.begin_chunk_send(uses_chunk_batches).await {
+        if let Err(failure) = self
+            .begin_chunk_send(uses_chunk_batches, current.clone())
+            .await
+        {
             outcome
                 .failed
                 .extend(serialized.into_iter().map(|(pos, data)| {
@@ -614,11 +632,17 @@ impl JavaClient {
 
         // One FIFO per connection: batch start/data/end stay in enqueue order.
         for (pos, chunk_data) in serialized {
+            if !current() {
+                break;
+            }
             let Some(chunk_data) = chunk_data else {
                 outcome.failed.push((pos, DeliveryFailure::Unencodable));
                 continue;
             };
-            match self.send_tracked_chunk_packet(chunk_data).await {
+            match self
+                .send_tracked_chunk_packet(chunk_data, current.clone())
+                .await
+            {
                 Ok(()) => outcome.sent.push(pos),
                 Err(failure) => outcome.failed.push((pos, failure)),
             }
@@ -632,20 +656,28 @@ impl JavaClient {
         outcome
     }
 
-    async fn begin_chunk_send(&self, uses_chunk_batches: bool) -> Result<(), DeliveryFailure> {
+    async fn begin_chunk_send(
+        &self,
+        uses_chunk_batches: bool,
+        current: impl FnOnce() -> bool + Send + 'static,
+    ) -> Result<(), DeliveryFailure> {
         if !uses_chunk_batches {
             return Ok(());
         }
         let start = self
             .serialize_packet(&CChunkBatchStart)
             .map_err(|_| DeliveryFailure::Deferred)?;
-        self.send_tracked_chunk_packet(start).await
+        self.send_tracked_chunk_packet(start, current).await
     }
 
-    async fn send_tracked_chunk_packet(&self, data: Bytes) -> Result<(), DeliveryFailure> {
+    async fn send_tracked_chunk_packet(
+        &self,
+        data: Bytes,
+        current: impl FnOnce() -> bool + Send + 'static,
+    ) -> Result<(), DeliveryFailure> {
         // The center chunk needs writer confirmation even without packet handlers.
         if self
-            .send_and_wait(data, OutgoingPacket::high_priority, false)
+            .send_and_wait_if(data, OutgoingPacket::high_priority, false, current)
             .await
         {
             Ok(())
@@ -945,7 +977,15 @@ impl JavaClient {
         let Some((data, len, transform)) = self.reserve_pending_bytes(packet_data, true) else {
             return false;
         };
-        let transform = transform.map(|transform| -> Transform {
+        let transform = Self::filter_transformed(transform, still_current);
+        self.queue_outgoing(OutgoingPacket::normal(data).with_transform(transform), len)
+    }
+
+    fn filter_transformed(
+        transform: Option<Transform>,
+        still_current: impl FnOnce() -> bool + Send + 'static,
+    ) -> Option<Transform> {
+        transform.map(|transform| -> Transform {
             Box::new(move |data| {
                 Box::pin(async move {
                     let mut result = transform(data).await;
@@ -955,8 +995,7 @@ impl JavaClient {
                     result
                 })
             })
-        });
-        self.queue_outgoing(OutgoingPacket::normal(data).with_transform(transform), len)
+        })
     }
 
     /// Like [`Self::try_enqueue_packet_data`] but does not fire `PacketSentEvent` for
@@ -1115,9 +1154,21 @@ impl JavaClient {
         make: fn(Bytes, oneshot::Sender<bool>) -> OutgoingPacket,
         reentrant: bool,
     ) -> bool {
+        self.send_and_wait_if(packet, make, reentrant, || true)
+            .await
+    }
+
+    async fn send_and_wait_if(
+        &self,
+        packet: Bytes,
+        make: fn(Bytes, oneshot::Sender<bool>) -> OutgoingPacket,
+        reentrant: bool,
+        current: impl FnOnce() -> bool + Send + 'static,
+    ) -> bool {
         let Some((packet, packet_len, transform)) = self.reserve_pending_bytes(packet, true) else {
             return false;
         };
+        let transform = Self::filter_transformed(transform, current);
 
         let (completion_tx, completion_rx) = oneshot::channel();
         let wait = if reentrant {

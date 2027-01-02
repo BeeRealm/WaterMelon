@@ -13,7 +13,7 @@ pub mod util;
 pub(crate) mod test_support {
     use std::sync::{Arc, Weak};
 
-    use arc_swap::ArcSwap;
+    use pumpkin_util::snapshot::SharedArc;
     use pumpkin_config::{
         AdvancedConfiguration, BasicConfiguration, TelemetryConfig, world::LevelConfig,
     };
@@ -89,7 +89,7 @@ pub(crate) mod test_support {
         let profile = GameProfile {
             id: uuid::Uuid::new_v4(),
             name: name.into(),
-            properties: ArcSwap::from_pointee(vec![]),
+            properties: SharedArc::from_pointee(vec![]),
             profile_actions: None,
         };
         let mut client =
@@ -186,7 +186,7 @@ pub(crate) mod test_support {
                 dimension.clone(),
             )
             .expect("open test level"),
-            Arc::new(ArcSwap::from_pointee(LevelData::default(Seed(0)))),
+            Arc::new(SharedArc::from_pointee(LevelData::default(Seed(0)))),
             dimension,
             default_registry(),
             Weak::new(),

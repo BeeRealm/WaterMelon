@@ -7,7 +7,9 @@ use std::{
 use pumpkin::DedicatedServerOptions;
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
 use pumpkin_core::{
-    PumpkinServer, SERVER_EXIT_CODE, data::VanillaData, plugin::loader::PluginLoader,
+    PumpkinServer, SERVER_EXIT_CODE,
+    data::VanillaData,
+    plugin::loader::{PluginLoader, native::NativePluginLoader},
 };
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
@@ -22,6 +24,25 @@ pub const DEVELOPMENT_NOTICE: &str = "WaterMelon is currently under heavy develo
 
 #[allow(clippy::too_many_lines)]
 pub async fn run(options: DedicatedServerOptions) {
+    if let Some(path) = options.check_native_plugin {
+        // Exercise the real loader and factory, without running on_load or
+        // reading game configuration. The library must outlive the instance.
+        match NativePluginLoader.load(&path).await {
+            Ok((instance, metadata, library)) => {
+                drop(instance);
+                drop(metadata);
+                drop(library);
+                return;
+            }
+            Err(error) => {
+                #[expect(clippy::print_stderr, reason = "The server logger has not started")]
+                {
+                    eprintln!("{}: {error}", path.display());
+                }
+                exit(1);
+            }
+        }
+    }
     let time = Instant::now();
 
     let exec_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));

@@ -103,7 +103,7 @@ mod view_tests {
         atomic::{AtomicUsize, Ordering},
     };
 
-    use arc_swap::ArcSwap;
+    use pumpkin_util::snapshot::SharedArc;
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
     use std::time::Duration;
 
@@ -221,7 +221,7 @@ mod view_tests {
         let profile = GameProfile {
             id: Uuid::new_v4(),
             name: name.into(),
-            properties: ArcSwap::from_pointee(vec![]),
+            properties: SharedArc::from_pointee(vec![]),
             profile_actions: None,
         };
         let mut client =

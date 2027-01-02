@@ -24,7 +24,7 @@ use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
     world::map::MapManager,
 };
-use arc_swap::ArcSwap;
+use pumpkin_util::snapshot::SharedArc;
 use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
@@ -135,13 +135,13 @@ pub struct Server {
     /// Saves server branding information.
     branding: CachedBranding,
     /// Saves and dispatches commands to appropriate handlers.
-    pub command_dispatcher: ArcSwap<CommandDispatcher>,
+    pub command_dispatcher: SharedArc<CommandDispatcher>,
     /// Block behaviour.
     pub block_registry: Arc<BlockRegistry>,
     /// Item behaviour.
     pub item_registry: Arc<ItemRegistry>,
     /// Manages multiple worlds within the server.
-    pub worlds: ArcSwap<Vec<Arc<World>>>,
+    pub worlds: SharedArc<Vec<Arc<World>>>,
     /// Held from the loaded-world check until the new world is published.
     world_creation: std::sync::Mutex<()>,
     metadata_save: std::sync::Mutex<()>,
@@ -158,7 +158,7 @@ pub struct Server {
     pub enchantment_manager: Arc<enchantment::EnchantmentManager>,
     /// Mojang's public keys, used for chat session signing
     /// Pulled from Mojang API on startup
-    pub mojang_public_keys: ArcSwap<Vec<RsaPublicKey>>,
+    pub mojang_public_keys: SharedArc<Vec<RsaPublicKey>>,
     /// The server's custom bossbars
     pub bossbars: std::sync::Mutex<CustomBossbars>,
     /// The scoreboard of the whole server. Every world holds this one.
@@ -167,7 +167,7 @@ pub struct Server {
     /// Scoreboard recipients, whichever world holds them. A player that changes worlds is in
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
-    pub(crate) players: ArcSwap<Vec<Arc<Player>>>,
+    pub(crate) players: SharedArc<Vec<Arc<Player>>>,
     /// Manages all maps on the server
     pub map_manager: Arc<MapManager>,
     /// The default gamemode when a player joins the server (reset every restart)
@@ -227,7 +227,7 @@ pub struct Server {
     pub available_update: std::sync::OnceLock<crate::update_checker::GitHubRelease>,
 
     // world stuff which maybe should be put into a struct
-    pub level_info: Arc<ArcSwap<LevelData>>,
+    pub level_info: Arc<SharedArc<LevelData>>,
     world_info_writer: Arc<dyn WorldInfoWriter>,
 }
 
@@ -254,7 +254,7 @@ impl Server {
     ) -> Result<Arc<Self>, WorldInfoError> {
         let permission_manager = Arc::new(PermissionManager::new());
         // First register the default commands. After that, plugins can put in their own.
-        let command_dispatcher = ArcSwap::from_pointee(default_dispatcher(
+        let command_dispatcher = SharedArc::from_pointee(default_dispatcher(
             &permission_manager,
             &advanced_config.commands,
         ));
@@ -331,7 +331,7 @@ impl Server {
         }
 
         let seed = level_info.world_gen_settings.seed;
-        let level_info = Arc::new(ArcSwap::new(Arc::new(level_info)));
+        let level_info = Arc::new(SharedArc::new(Arc::new(level_info)));
 
         let listing = std::sync::Mutex::new(CachedStatus::new(
             &basic_config,
@@ -430,7 +430,7 @@ impl Server {
             game_test_state: server_test_manager::GameTestServerState::default(),
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
-            worlds: ArcSwap::from_pointee(vec![]),
+            worlds: SharedArc::from_pointee(vec![]),
             world_creation: std::sync::Mutex::default(),
             metadata_save: std::sync::Mutex::default(),
             dimensions,
@@ -444,7 +444,7 @@ impl Server {
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
             scoreboard: Arc::new(std::sync::Mutex::new(scoreboard)),
             tracked_criteria,
-            players: ArcSwap::default(),
+            players: SharedArc::default(),
             map_manager: Arc::new(MapManager::new(
                 world_path.clone(),
                 level_info.load().map_id,
@@ -473,7 +473,7 @@ impl Server {
             scheduled_functions: Arc::new(crate::server::scheduler::ScheduledFunctionQueue::new()),
             server_guid: rand::random(),
             player_idle_timeout: AtomicI32::new(0),
-            mojang_public_keys: ArcSwap::from_pointee(Vec::new()),
+            mojang_public_keys: SharedArc::from_pointee(Vec::new()),
             world_info_writer: Arc::new(AnvilLevelInfo),
             level_info,
             management_hub,
@@ -728,7 +728,7 @@ impl Server {
                 folder,
                 world_gen,
             );
-            self.publish_world(level, dimension, Arc::new(ArcSwap::from_pointee(info)))
+            self.publish_world(level, dimension, Arc::new(SharedArc::from_pointee(info)))
         };
         self.fire_world_init(&world);
         Ok(world)
@@ -823,7 +823,7 @@ impl Server {
                         })?;
                     }
                 }
-                Arc::new(ArcSwap::from_pointee(info))
+                Arc::new(SharedArc::from_pointee(info))
             };
             let seed = info.load().world_gen_settings.seed;
             let dimension = self
@@ -920,7 +920,7 @@ impl Server {
                         .write_world_info(&info, &folder.root_folder)
                         .map_err(|err| err.to_string())?;
                 }
-                Arc::new(ArcSwap::from_pointee(info))
+                Arc::new(SharedArc::from_pointee(info))
             };
             let level = Level::from_folder_with_world_generator(
                 &self.advanced_config.world,
@@ -940,7 +940,7 @@ impl Server {
     }
 
     // Dimensions share level.dat, but each has its own chunk storage.
-    fn level_info_for_root(&self, path: &Path) -> Result<Option<Arc<ArcSwap<LevelData>>>, String> {
+    fn level_info_for_root(&self, path: &Path) -> Result<Option<Arc<SharedArc<LevelData>>>, String> {
         if let Some(world) = self
             .worlds
             .load()
@@ -969,7 +969,7 @@ impl Server {
                 ));
             }
         };
-        Ok(Some(Arc::new(ArcSwap::from_pointee(info))))
+        Ok(Some(Arc::new(SharedArc::from_pointee(info))))
     }
 
     fn find_world(&self, path: &Path, dimension: &Dimension) -> Option<Arc<World>> {
@@ -1000,7 +1000,7 @@ impl Server {
         self: &Arc<Self>,
         level: Arc<Level>,
         dimension: Dimension,
-        l_info: Arc<ArcSwap<LevelData>>,
+        l_info: Arc<SharedArc<LevelData>>,
     ) -> Arc<World> {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
@@ -1405,7 +1405,7 @@ impl Server {
         player.client.set_player(player.clone());
         let player_clone = player.clone();
         self.spawn_task(async move {
-            let properties = player_clone.gameprofile.properties.load().clone();
+            let properties = player_clone.gameprofile.properties.load_full();
             if let Some(mut skin) = Player::fetch_skin(&properties).await {
                 if skin.skin_id == "Standard_Custom" {
                     let skin_id = format!("pumpkin:{}", player_clone.gameprofile.id);
@@ -1556,7 +1556,7 @@ impl Server {
         let profile = GameProfile {
             id,
             name: name.to_string(),
-            properties: ArcSwap::new(Arc::new(Vec::new())),
+            properties: SharedArc::new(Arc::new(Vec::new())),
             profile_actions: None,
         };
         let config = PlayerConfig {

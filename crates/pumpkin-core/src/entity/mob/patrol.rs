@@ -1,6 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
@@ -12,9 +11,10 @@ use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::mob::Mob;
 use crate::entity::mob::raider::create_ominous_banner;
 use crate::entity::mob::spawn::EntitySpawnReason;
+use crate::shared_cell::SharedCell;
 
 pub struct PatrolData {
-    pub patrol_target: AtomicCell<Option<BlockPos>>,
+    pub patrol_target: SharedCell<Option<BlockPos>>,
     pub patrol_leader: AtomicBool,
     pub patrolling: AtomicBool,
 }
@@ -22,7 +22,7 @@ pub struct PatrolData {
 impl Default for PatrolData {
     fn default() -> Self {
         Self {
-            patrol_target: AtomicCell::new(None),
+            patrol_target: SharedCell::new(None),
             patrol_leader: AtomicBool::new(false),
             patrolling: AtomicBool::new(false),
         }

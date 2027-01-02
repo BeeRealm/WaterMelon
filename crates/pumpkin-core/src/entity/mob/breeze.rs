@@ -22,6 +22,7 @@ use crate::entity::{
     mob::{Mob, MobEntity},
     projectile_deflection::{ProjectileDeflection, default_deflection},
 };
+use crate::shared_cell::SharedCell;
 
 const MAX_HEAD_Y_ROT: f32 = 30.0;
 const HEAD_ROT_SPEED: f32 = 25.0;
@@ -39,7 +40,7 @@ pub struct BreezeEntity {
     pub mob_entity: MobEntity,
     movement_random: Mutex<LegacyRand>,
     pose_generation: AtomicCell<u64>,
-    pending_pose_cleanup: AtomicCell<Option<(EntityPose, u8)>>,
+    pending_pose_cleanup: SharedCell<Option<(EntityPose, u8)>>,
 }
 
 impl BreezeEntity {
@@ -55,7 +56,7 @@ impl BreezeEntity {
         let breeze = Arc::new(Self {
             mob_entity,
             pose_generation: AtomicCell::new(0),
-            pending_pose_cleanup: AtomicCell::new(None),
+            pending_pose_cleanup: SharedCell::new(None),
             movement_random: Mutex::new(LegacyRand::from_seed(get_seed())),
         });
         breeze.mob_entity.with_brain(breeze.as_ref(), |_| {});

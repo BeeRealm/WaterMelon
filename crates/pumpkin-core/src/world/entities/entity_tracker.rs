@@ -6,7 +6,6 @@ use std::sync::atomic::{
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use bytes::{BufMut, Bytes};
-use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
@@ -48,6 +47,7 @@ use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::net::ClientPlatform;
 use crate::net::java::JavaClient;
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 use crate::world::chunker::get_view_distance;
 
@@ -276,15 +276,15 @@ pub struct TrackedEntity {
     retired: AtomicBool,
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
-    pub last_section_pos: AtomicCell<Vector3<i32>>,
+    pub last_section_pos: SharedCell<Vector3<i32>>,
     pos_dirty: AtomicBool,
     tick_count: AtomicU32,
     teleport_delay: AtomicU32,
     was_on_ground: AtomicBool,
     was_riding: AtomicBool,
-    bedrock_pos: AtomicCell<Vector3<f64>>,
+    bedrock_pos: SharedCell<Vector3<f64>>,
     /// Packed pitch, yaw, head yaw.
-    bedrock_rot: AtomicCell<[u8; 3]>,
+    bedrock_rot: SharedCell<[u8; 3]>,
 }
 
 impl TrackedEntity {
@@ -321,14 +321,14 @@ impl TrackedEntity {
             seen_by: RwLock::default(),
             retired: AtomicBool::new(false),
             bedrock_watchers: AtomicU32::new(0),
-            last_section_pos: AtomicCell::new(last_section_pos),
+            last_section_pos: SharedCell::new(last_section_pos),
             pos_dirty: AtomicBool::new(false),
             tick_count: AtomicU32::new(0),
             teleport_delay: AtomicU32::new(0),
             was_on_ground: AtomicBool::new(on_ground),
             was_riding: AtomicBool::new(false),
-            bedrock_pos: AtomicCell::new(bedrock_pos),
-            bedrock_rot: AtomicCell::new(rot),
+            bedrock_pos: SharedCell::new(bedrock_pos),
+            bedrock_rot: SharedCell::new(rot),
         }
     }
 

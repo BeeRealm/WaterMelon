@@ -3,7 +3,6 @@ use std::sync::{
     atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::EquipmentSlot;
@@ -20,6 +19,7 @@ use super::ageable_water_creature::AgeableWaterCreature;
 use crate::entity::ageable::{AgeableData, AgeableMob};
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::mob::spawn::SpawnRuleLevel;
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 
 use crate::entity::ai::behavior::fleeing::{self, Flee};
@@ -53,9 +53,9 @@ pub struct DolphinEntity {
     pub got_fish: AtomicBool,
     pub moistness_level: AtomicI32,
     ageable_data: AgeableData,
-    swimming_player: Arc<AtomicCell<Option<i32>>>,
-    boat_player: Arc<AtomicCell<Option<i32>>>,
-    nautilus_player: Arc<AtomicCell<Option<i32>>>,
+    swimming_player: Arc<SharedCell<Option<i32>>>,
+    boat_player: Arc<SharedCell<Option<i32>>>,
+    nautilus_player: Arc<SharedCell<Option<i32>>>,
 }
 
 impl DolphinEntity {
@@ -93,9 +93,9 @@ impl DolphinEntity {
             got_fish: AtomicBool::new(false),
             moistness_level: AtomicI32::new(TOTAL_MOISTNESS_LEVEL),
             ageable_data: AgeableData::default(),
-            swimming_player: Arc::new(AtomicCell::new(None)),
-            boat_player: Arc::new(AtomicCell::new(None)),
-            nautilus_player: Arc::new(AtomicCell::new(None)),
+            swimming_player: Arc::new(SharedCell::new(None)),
+            boat_player: Arc::new(SharedCell::new(None)),
+            nautilus_player: Arc::new(SharedCell::new(None)),
         };
         let mob_arc = Arc::new(dolphin);
         {

@@ -3,7 +3,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use arc_swap::ArcSwap;
+use pumpkin_util::snapshot::SharedArc;
 use bytes::{BufMut, BytesMut};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use pumpkin_config::networking::proxy::VineConfig;
@@ -135,7 +135,7 @@ fn read_game_profile(read: impl Read) -> Result<GameProfile, VineError> {
     Ok(GameProfile {
         id,
         name: name.into_string(),
-        properties: ArcSwap::new(Arc::from(properties)),
+        properties: SharedArc::new(Arc::from(properties)),
         profile_actions: None,
     })
 }

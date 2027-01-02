@@ -2,7 +2,6 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use uuid::Uuid;
@@ -13,6 +12,7 @@ use crate::entity::mob::Mob;
 use crate::entity::player::Player;
 use crate::entity::predicate::EntityPredicate;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 
 /// No anger pending.
@@ -24,7 +24,7 @@ pub const DEFAULT_ANGER_DURATION: RangeInclusive<i32> = 400..=780;
 pub struct NeutralData {
     /// World age at which the anger runs out. `-1` means not angry.
     pub anger_end_time: AtomicI64,
-    pub angry_at: AtomicCell<Option<Uuid>>,
+    pub angry_at: SharedCell<Option<Uuid>>,
     /// Set by NBT load: the saved grudge target is put back on the first tick in the world.
     pub restore_target: AtomicBool,
 }
@@ -33,7 +33,7 @@ impl Default for NeutralData {
     fn default() -> Self {
         Self {
             anger_end_time: AtomicI64::new(NO_ANGER_END_TIME),
-            angry_at: AtomicCell::new(None),
+            angry_at: SharedCell::new(None),
             restore_target: AtomicBool::new(false),
         }
     }

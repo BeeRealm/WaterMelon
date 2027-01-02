@@ -10,12 +10,13 @@ use crate::{
     },
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
     server::Server,
+    shared_cell::SharedCell,
     world::{
         Explosion, World,
         portal::{NetherPortal, PortalProcessor, PortalType, SourcePortalInfo},
     },
 };
-use arc_swap::ArcSwap;
+use pumpkin_util::snapshot::SharedArc;
 use bytes::BufMut;
 use crossbeam::atomic::AtomicCell;
 use living::LivingEntity;
@@ -1885,22 +1886,22 @@ pub struct Entity {
     /// The type of entity (e.g., player, zombie, item)
     pub entity_type: &'static EntityType,
     /// The world in which the entity exists.
-    /// Uses `ArcSwap` to allow atomic updates when changing dimensions.
-    pub world: ArcSwap<World>,
+    /// Publishes an owned world snapshot when changing dimensions.
+    pub world: SharedArc<World>,
     /// The entity's current position in the world
-    pub pos: AtomicCell<Vector3<f64>>,
+    pub pos: SharedCell<Vector3<f64>>,
     /// The last known position of the entity.
-    pub last_pos: AtomicCell<Vector3<f64>>,
+    pub last_pos: SharedCell<Vector3<f64>>,
     /// The last movement vector
-    pub movement: AtomicCell<Vector3<f64>>,
+    pub movement: SharedCell<Vector3<f64>>,
     /// The entity's position rounded to the nearest block coordinates
-    pub block_pos: AtomicCell<BlockPos>,
+    pub block_pos: SharedCell<BlockPos>,
     /// The block supporting the entity
-    pub supporting_block_pos: AtomicCell<Option<BlockPos>>,
+    pub supporting_block_pos: SharedCell<Option<BlockPos>>,
     /// Vanilla `onGroundNoBlocks`: on the ground last time without a supporting block found.
     on_ground_no_blocks: AtomicBool,
     /// The chunk coordinates of the entity's current position
-    pub chunk_pos: AtomicCell<Vector2<i32>>,
+    pub chunk_pos: SharedCell<Vector2<i32>>,
     /// Indicates whether the entity is sneaking
     pub sneaking: AtomicBool,
     /// Indicates whether the entity is sprinting
@@ -1944,9 +1945,9 @@ pub struct Entity {
     pub bounding_box: EntityBoundingBox,
     pub(crate) behavior: Option<Arc<dyn EntityBehavior>>,
     ///The size (width and height) of the bounding box
-    pub entity_dimension: AtomicCell<EntityDimensions>,
+    pub entity_dimension: SharedCell<EntityDimensions>,
     /// Vanilla `getDefaultDimensions` when it differs from the type size (baby, slime, ...)
-    default_dimensions: AtomicCell<Option<EntityDimensions>>,
+    default_dimensions: SharedCell<Option<EntityDimensions>>,
     /// Vanilla `LivingEntity.getScale` (`Attributes.SCALE`). 1.0 for non-living.
     pub scale: AtomicCell<f32>,
     /// Whether this entity is invulnerable to all damage
@@ -1996,14 +1997,14 @@ pub struct Entity {
     /// Vanilla `tickCount`: ticks since the entity was created.
     pub tick_count: AtomicI32,
 
-    pub current_biome: ArcSwap<&'static Biome>,
-    pub last_biome_update_pos: AtomicCell<BlockPos>,
+    pub current_biome: SharedArc<&'static Biome>,
+    pub last_biome_update_pos: SharedCell<BlockPos>,
 
     pub portal_cooldown: AtomicU32,
 
     pub portal_manager: std::sync::Mutex<Option<PortalProcessor>>,
     /// Custom name for the entity
-    pub custom_name: ArcSwap<Option<TextComponent>>,
+    pub custom_name: SharedArc<Option<TextComponent>>,
     /// Indicates whether the entity's custom name is visible
     pub custom_name_visible: AtomicBool,
     pub blocks_building: bool,
@@ -2027,9 +2028,9 @@ pub struct Entity {
     pub first_tick: AtomicBool,
     pub synched_data: synched_entity_data::SynchedEntityData,
     /// Multiplies movement for one tick before being reset
-    pub movement_multiplier: AtomicCell<Vector3<f64>>,
+    pub movement_multiplier: SharedCell<Vector3<f64>>,
     /// Vanilla `pistonDeltas` / `pistonDeltasGameTime`.
-    piston_deltas: AtomicCell<PistonDeltas>,
+    piston_deltas: SharedCell<PistonDeltas>,
     /// Vanilla `needsSync`: tracker resyncs position and velocity of entities
     pub velocity_dirty: AtomicBool,
     /// Vanilla `requiresPrecisePosition`: forces absolute position syncs instead of delta move packets.
@@ -2038,7 +2039,7 @@ pub struct Entity {
     pub sync_velocity: AtomicBool,
     /// Unsent entity pushes on a player. Bedrock clients don't predict them, so they stay
     /// pending at full size until `SetActorMotion` can layer them on the last client delta.
-    pub push_impulse: AtomicCell<Vector3<f64>>,
+    pub push_impulse: SharedCell<Vector3<f64>>,
     /// Set when an Entity is to be removed but could still be referenced
     pub removed: AtomicBool,
     /// The last sent yaw value (encoded as u8) for change detection
@@ -2046,11 +2047,11 @@ pub struct Entity {
     /// The last sent pitch value (encoded as u8) for change detection
     pub last_sent_pitch: AtomicU8,
     /// Delta base of the move packets. Vanilla `ServerEntity.positionCodec`.
-    pub last_sent_pos: AtomicCell<Vector3<f64>>,
+    pub last_sent_pos: SharedCell<Vector3<f64>>,
     /// Cache for the last sent head yaw byte
     pub last_sent_head_yaw: AtomicU8,
     /// Velocity last put on the wire. Vanilla `ServerEntity.lastSentMovement`.
-    pub last_sent_velocity: AtomicCell<Vector3<f64>>,
+    pub last_sent_velocity: SharedCell<Vector3<f64>>,
     /// Persistent custom data container for plugins
     pub custom_data: std::sync::Mutex<NbtCompound>,
 }
@@ -2099,7 +2100,7 @@ pub(crate) trait EntityBehavior: Send + Sync {
 
 /// Entity motion, including vanilla shulkers' no-op `setDeltaMovement`.
 pub struct EntityVelocity {
-    value: AtomicCell<Vector3<f64>>,
+    value: SharedCell<Vector3<f64>>,
     movable: bool,
 }
 
@@ -2118,7 +2119,7 @@ impl EntityVelocity {
 
 /// Entity bounds that keep the world's spatial queries current when written.
 pub struct EntityBoundingBox {
-    value: AtomicCell<BoundingBox>,
+    value: SharedCell<BoundingBox>,
     index: std::sync::RwLock<std::sync::Weak<crate::world::EntityIndex>>,
     is_player: bool,
     entity_id: i32,
@@ -2127,7 +2128,7 @@ pub struct EntityBoundingBox {
 impl EntityBoundingBox {
     fn new(world: &World, entity_id: i32, entity_type: &EntityType, bounds: BoundingBox) -> Self {
         Self {
-            value: AtomicCell::new(bounds),
+            value: SharedCell::new(bounds),
             index: std::sync::RwLock::new(Arc::downgrade(&world.entity_index)),
             is_player: entity_type == &EntityType::PLAYER,
             entity_id,
@@ -2302,13 +2303,13 @@ impl Entity {
             lava_height: AtomicCell::new(0.0),
             horizontal_collision: AtomicBool::new(false),
             vertical_collision: AtomicBool::new(false),
-            pos: AtomicCell::new(position),
-            last_pos: AtomicCell::new(position),
-            movement: AtomicCell::new(Vector3::default()),
-            block_pos: AtomicCell::new(BlockPos(Vector3::new(floor_x, floor_y, floor_z))),
-            supporting_block_pos: AtomicCell::new(None),
+            pos: SharedCell::new(position),
+            last_pos: SharedCell::new(position),
+            movement: SharedCell::new(Vector3::default()),
+            block_pos: SharedCell::new(BlockPos(Vector3::new(floor_x, floor_y, floor_z))),
+            supporting_block_pos: SharedCell::new(None),
             on_ground_no_blocks: AtomicBool::new(false),
-            chunk_pos: AtomicCell::new(Vector2::new(
+            chunk_pos: SharedCell::new(Vector2::new(
                 get_section_cord(floor_x),
                 get_section_cord(floor_z),
             )),
@@ -2318,7 +2319,7 @@ impl Entity {
             glowing: AtomicBool::new(false),
             has_glowing_tag: AtomicBool::new(false),
             glowing_from_effect: AtomicBool::new(false),
-            world: ArcSwap::new(world),
+            world: SharedArc::new(world),
             sprinting: AtomicBool::new(false),
             fall_flying: AtomicBool::new(false),
             yaw: AtomicCell::new(0.0),
@@ -2326,13 +2327,13 @@ impl Entity {
             body_yaw: AtomicCell::new(0.0),
             pitch: AtomicCell::new(0.0),
             velocity: EntityVelocity {
-                value: AtomicCell::new(Vector3::default()),
+                value: SharedCell::new(Vector3::default()),
                 movable: true,
             },
             pose: AtomicCell::new(EntityPose::Standing),
             bounding_box,
-            entity_dimension: AtomicCell::new(bounding_box_size),
-            default_dimensions: AtomicCell::new(None),
+            entity_dimension: SharedCell::new(bounding_box_size),
+            default_dimensions: SharedCell::new(None),
             behavior: None,
             scale: AtomicCell::new(1.0),
             invulnerable: AtomicBool::new(false),
@@ -2367,11 +2368,11 @@ impl Entity {
             last_crystal_sound_play_tick: AtomicI32::new(0),
             age: AtomicI32::new(0),
             tick_count: AtomicI32::new(0),
-            current_biome: ArcSwap::new(Arc::new(current_biome)),
-            last_biome_update_pos: AtomicCell::new(BlockPos::new(floor_x, floor_y, floor_z)),
+            current_biome: SharedArc::new(Arc::new(current_biome)),
+            last_biome_update_pos: SharedCell::new(BlockPos::new(floor_x, floor_y, floor_z)),
             portal_cooldown: AtomicU32::new(0),
             portal_manager: std::sync::Mutex::new(None),
-            custom_name: ArcSwap::new(Arc::new(None)),
+            custom_name: SharedArc::new(Arc::new(None)),
             custom_name_visible: AtomicBool::new(false),
             blocks_building: false,
             silent: AtomicBool::new(false),
@@ -2381,18 +2382,18 @@ impl Entity {
             no_physics: AtomicBool::new(false),
             first_tick: AtomicBool::new(true),
             synched_data: synched_entity_data::SynchedEntityData::new(),
-            movement_multiplier: AtomicCell::new(Vector3::default()),
-            piston_deltas: AtomicCell::new(PistonDeltas::default()),
+            movement_multiplier: SharedCell::new(Vector3::default()),
+            piston_deltas: SharedCell::new(PistonDeltas::default()),
             velocity_dirty: AtomicBool::new(true),
             requires_precise_position: AtomicBool::new(false),
             sync_velocity: AtomicBool::new(false),
-            push_impulse: AtomicCell::new(Vector3::default()),
+            push_impulse: SharedCell::new(Vector3::default()),
             removed: AtomicBool::new(false),
             last_sent_yaw: AtomicU8::new(0),
             last_sent_pitch: AtomicU8::new(0),
             last_sent_head_yaw: AtomicU8::new(0),
-            last_sent_pos: AtomicCell::new(position),
-            last_sent_velocity: AtomicCell::new(Vector3::default()),
+            last_sent_pos: SharedCell::new(position),
+            last_sent_velocity: SharedCell::new(Vector3::default()),
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
         }
     }

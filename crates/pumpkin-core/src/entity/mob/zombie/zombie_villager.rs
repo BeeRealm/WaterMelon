@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockState;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{DataComponentImpl, EquipmentSlot, VillagerVariantImpl};
@@ -33,6 +32,7 @@ use crate::entity::passive::villager::{ReputationEventType, VillagerEntity};
 use crate::entity::player::Player;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::{Entity, EntityBase};
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 
 /// Every equipment slot, in drop order.
@@ -56,7 +56,7 @@ pub struct ZombieVillagerEntity {
     villager_xp: AtomicI32,
     converting: AtomicBool,
     conversion_time: AtomicI32,
-    conversion_starter: AtomicCell<Option<Uuid>>,
+    conversion_starter: SharedCell<Option<Uuid>>,
 }
 
 impl ZombieVillagerEntity {
@@ -78,7 +78,7 @@ impl ZombieVillagerEntity {
             villager_xp: AtomicI32::new(0),
             converting: AtomicBool::new(false),
             conversion_time: AtomicI32::new(0),
-            conversion_starter: AtomicCell::new(None),
+            conversion_starter: SharedCell::new(None),
         })
     }
 

@@ -1,6 +1,5 @@
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
@@ -8,11 +7,12 @@ use pumpkin_util::math::vector3::Vector3;
 
 use super::behavior::normalize;
 use crate::entity::{Entity, EntityBase, player::Player};
+use crate::shared_cell::SharedCell;
 
 /// Vanilla `MinecartFurnace`.
 pub(super) struct FurnaceMinecart {
     fuel: AtomicI32,
-    push: AtomicCell<Vector3<f64>>,
+    push: SharedCell<Vector3<f64>>,
 }
 
 impl FurnaceMinecart {
@@ -22,7 +22,7 @@ impl FurnaceMinecart {
     pub(super) const fn new() -> Self {
         Self {
             fuel: AtomicI32::new(0),
-            push: AtomicCell::new(Vector3::new(0.0, 0.0, 0.0)),
+            push: SharedCell::new(Vector3::new(0.0, 0.0, 0.0)),
         }
     }
 

@@ -3,7 +3,6 @@ use std::sync::{
     atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::entity::EntityType;
@@ -36,6 +35,7 @@ use crate::entity::{
     },
 };
 use crate::plugin::api::events::entity::entity_target::TargetReason;
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 
 const FLAG_IS_CHARGING: u8 = 1;
@@ -46,7 +46,7 @@ const VEX_HUNTS: &[Hunt] = &[Hunt::new(3, TargetMatch::Type(&EntityType::PLAYER)
 pub struct VexEntity {
     pub mob_entity: MobEntity,
     is_charging: AtomicBool,
-    bound_origin: AtomicCell<Option<BlockPos>>,
+    bound_origin: SharedCell<Option<BlockPos>>,
     has_limited_life: AtomicBool,
     limited_life_ticks: AtomicI32,
     owner: EntityReference,
@@ -61,7 +61,7 @@ impl VexEntity {
         let vex = Self {
             mob_entity,
             is_charging: AtomicBool::new(false),
-            bound_origin: AtomicCell::new(None),
+            bound_origin: SharedCell::new(None),
             has_limited_life: AtomicBool::new(false),
             limited_life_ticks: AtomicI32::new(0),
             owner: EntityReference::none(),

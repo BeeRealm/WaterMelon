@@ -3,7 +3,6 @@ use std::sync::{
     atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering},
 };
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockState;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
@@ -45,6 +44,7 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 
 mod goals;
@@ -93,8 +93,8 @@ pub struct BeeEntity {
     pub crops_grown_since_pollination: AtomicI32,
     pub time_since_sting: AtomicI32,
     underwater_ticks: AtomicI32,
-    hive_pos: AtomicCell<Option<BlockPos>>,
-    flower_pos: AtomicCell<Option<BlockPos>>,
+    hive_pos: SharedCell<Option<BlockPos>>,
+    flower_pos: SharedCell<Option<BlockPos>>,
     pollinating: AtomicBool,
     flower_cooldown: AtomicI32,
     hive_cooldown: AtomicI32,
@@ -139,8 +139,8 @@ impl BeeEntity {
             crops_grown_since_pollination: AtomicI32::new(0),
             time_since_sting: AtomicI32::new(0),
             underwater_ticks: AtomicI32::new(0),
-            hive_pos: AtomicCell::new(None),
-            flower_pos: AtomicCell::new(None),
+            hive_pos: SharedCell::new(None),
+            flower_pos: SharedCell::new(None),
             pollinating: AtomicBool::new(false),
             flower_cooldown: AtomicI32::new(flower_cooldown),
             hive_cooldown: AtomicI32::new(0),

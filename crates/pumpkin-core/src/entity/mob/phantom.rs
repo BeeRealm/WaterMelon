@@ -32,6 +32,7 @@ use crate::entity::{
     },
 };
 use crate::plugin::api::events::entity::entity_target::TargetReason;
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 
 /// Vanilla `Phantom.TICKS_PER_FLAP`, `Mth.ceil(24.166098F)`.
@@ -60,8 +61,8 @@ fn as_phantom(mob: &dyn Mob) -> Option<&PhantomEntity> {
 
 pub struct PhantomEntity {
     pub mob_entity: MobEntity,
-    move_target_point: AtomicCell<Vector3<f64>>,
-    anchor_point: AtomicCell<Option<BlockPos>>,
+    move_target_point: SharedCell<Vector3<f64>>,
+    anchor_point: SharedCell<Option<BlockPos>>,
     attack_phase: AtomicCell<AttackPhase>,
     size: AtomicI32,
 }
@@ -76,8 +77,8 @@ impl PhantomEntity {
             Box::new(PhantomMoveControl::default());
         let phantom = Self {
             mob_entity,
-            move_target_point: AtomicCell::new(Vector3::default()),
-            anchor_point: AtomicCell::new(None),
+            move_target_point: SharedCell::new(Vector3::default()),
+            anchor_point: SharedCell::new(None),
             attack_phase: AtomicCell::new(AttackPhase::Circle),
             size: AtomicI32::new(0),
         };

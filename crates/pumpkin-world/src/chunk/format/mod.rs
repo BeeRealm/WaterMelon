@@ -906,7 +906,7 @@ impl ChunkData {
             custom_data: std::sync::Mutex::new(custom_data),
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
-            structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
+            structure_spawn_bounds: crate::chunk::StructureSpawnCache::empty(),
         })
     }
 
@@ -1883,7 +1883,7 @@ impl ChunkData {
             custom_data: std::sync::Mutex::new(custom_data),
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(preserved_tags),
-            structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
+            structure_spawn_bounds: crate::chunk::StructureSpawnCache::empty(),
         })
     }
 

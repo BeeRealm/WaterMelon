@@ -4,7 +4,7 @@ use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnRuleLevel, finalize_spawn};
 use crate::entity::r#type::{check_spawn_rules, from_type};
 use crate::world::World;
-use arc_swap::ArcSwap;
+use pumpkin_util::snapshot::SharedArc;
 use dashmap::DashMap;
 use pumpkin_data::biome::Spawner;
 use pumpkin_data::chunk::Biome;
@@ -436,7 +436,7 @@ impl SpawnState {
 
     pub fn new(
         chunk_count: i32,
-        entities: &ArcSwap<Vec<Arc<dyn EntityBase>>>,
+        entities: &SharedArc<Vec<Arc<dyn EntityBase>>>,
         world: &World,
     ) -> Self {
         let potential = PotentialCalculator::default();
@@ -1390,7 +1390,7 @@ mod tests {
             &world,
             Uuid::new_v4(),
         );
-        let entities = ArcSwap::from_pointee(vec![entity]);
+        let entities = SharedArc::from_pointee(vec![entity]);
 
         let state = SpawnState::new(289, &entities, &world);
 
@@ -1462,7 +1462,7 @@ mod tests {
             &world,
             Uuid::new_v4(),
         );
-        let entities = ArcSwap::from_pointee(vec![mob]);
+        let entities = SharedArc::from_pointee(vec![mob]);
         // Vanilla 26.4 BiomeManager with seed 0 selects quart (-1, 16, 0).
         let chunk = ChunkData::empty_sync(-1, 0);
         chunk

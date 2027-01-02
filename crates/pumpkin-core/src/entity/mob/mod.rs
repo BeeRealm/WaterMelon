@@ -26,12 +26,12 @@ use crate::entity::vehicle::boat::BoatEntity;
 use crate::plugin::api::events::entity::entity_target::{EntityTargetEvent, TargetReason};
 use crate::plugin::api::events::player::player_shear_entity::PlayerShearEntityEvent;
 use crate::server::Server;
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 use crate::world::brightness::DAYLIGHT_BRIGHTNESS;
 use crate::world::entity_islands::{self, AuditedReach};
 use crate::world::game_event::notified_area;
 use crate::world::natural_spawner::is_valid_spawn_floor;
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::{AttackRangeImpl, EquipmentSlot, EquippableImpl};
@@ -178,13 +178,13 @@ pub struct MobEntity {
     brain_memory_clear_requested: AtomicBool,
     brain_refresh_requested: AtomicBool,
     removal_cleanup_done: AtomicBool,
-    pub position_target: AtomicCell<BlockPos>,
+    pub position_target: SharedCell<BlockPos>,
     pub position_target_range: AtomicI32,
     /// Set while a leash holds the home, so dropping the leash clears it.
     was_leashed: AtomicBool,
     pub love_ticks: AtomicI32,
     pub breeding_cooldown: AtomicI32,
-    pub breeder: AtomicCell<Option<Uuid>>,
+    pub breeder: SharedCell<Option<Uuid>>,
     pub persistence_required: AtomicBool,
     pub death_loot_table: std::sync::Mutex<Option<String>>,
     pub death_loot_table_seed: AtomicI64,
@@ -386,12 +386,12 @@ impl MobEntity {
             brain_memory_clear_requested: AtomicBool::new(false),
             brain_refresh_requested: AtomicBool::new(false),
             removal_cleanup_done: AtomicBool::new(false),
-            position_target: AtomicCell::new(BlockPos::ZERO),
+            position_target: SharedCell::new(BlockPos::ZERO),
             position_target_range: AtomicI32::new(-1),
             was_leashed: AtomicBool::new(false),
             love_ticks: AtomicI32::new(0),
             breeding_cooldown: AtomicI32::new(0),
-            breeder: AtomicCell::new(None),
+            breeder: SharedCell::new(None),
             persistence_required: AtomicBool::new(false),
             death_loot_table: std::sync::Mutex::new(None),
             death_loot_table_seed: AtomicI64::new(0),

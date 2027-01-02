@@ -1,6 +1,5 @@
 use super::BlockEntity;
-use crate::{entity::EntityBase, world::World};
-use crossbeam::atomic::AtomicCell;
+use crate::{entity::EntityBase, shared_cell::SharedCell, world::World};
 use pumpkin_data::{
     Block, BlockStateId,
     damage::DamageType,
@@ -24,8 +23,8 @@ use uuid::Uuid;
 pub struct ConduitBlockEntity {
     pub position: BlockPos,
     active: AtomicBool,
-    pending_chunk: AtomicCell<Option<Vector2<i32>>>,
-    destroy_target: AtomicCell<Option<Uuid>>,
+    pending_chunk: SharedCell<Option<Vector2<i32>>>,
+    destroy_target: SharedCell<Option<Uuid>>,
     next_ambient_sound_activation: AtomicI64,
 }
 
@@ -42,8 +41,8 @@ impl ConduitBlockEntity {
         Self {
             position,
             active: AtomicBool::new(false),
-            pending_chunk: AtomicCell::new(None),
-            destroy_target: AtomicCell::new(None),
+            pending_chunk: SharedCell::new(None),
+            destroy_target: SharedCell::new(None),
             next_ambient_sound_activation: AtomicI64::new(0),
         }
     }

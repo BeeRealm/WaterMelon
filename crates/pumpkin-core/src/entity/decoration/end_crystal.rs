@@ -1,9 +1,9 @@
-use crossbeam::atomic::AtomicCell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
 use crate::entity::{Entity, EntityBase, RemovalReason, living::LivingEntity};
+use crate::shared_cell::SharedCell;
 use crate::world::{Explosion, ExplosionInteraction, dragon_fight::DragonFight};
 use crate::{
     block::blocks::fire::{FireBlockBase, fire::FireBlock},
@@ -26,7 +26,7 @@ pub struct EndCrystalEntity {
     entity: Entity,
     beam_target: Mutex<Option<BlockPos>>,
     show_bottom: AtomicBool,
-    pub(crate) summoning_crystal: AtomicCell<Option<Uuid>>,
+    pub(crate) summoning_crystal: SharedCell<Option<Uuid>>,
 }
 
 impl EndCrystalEntity {
@@ -37,7 +37,7 @@ impl EndCrystalEntity {
             entity,
             beam_target: Mutex::new(None),
             show_bottom: AtomicBool::new(true),
-            summoning_crystal: AtomicCell::new(None),
+            summoning_crystal: SharedCell::new(None),
         }
     }
 

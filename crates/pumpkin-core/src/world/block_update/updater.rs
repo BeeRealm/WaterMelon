@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
+use pumpkin_util::snapshot::SharedArc;
 
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
@@ -172,7 +172,7 @@ thread_local! {
 /// Caches whether `BlockPhysicsEvent` has listeners until the handler map changes, so each
 /// update costs one atomic load instead of a map lookup.
 struct PhysicsListeners {
-    handlers: Arc<ArcSwap<HandlerMap>>,
+    handlers: Arc<SharedArc<HandlerMap>>,
     /// The map `listening` was read from; held so its address can't be reused.
     seen: Option<Arc<HandlerMap>>,
     listening: bool,

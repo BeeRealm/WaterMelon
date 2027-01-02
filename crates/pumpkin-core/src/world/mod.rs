@@ -84,7 +84,7 @@ use crate::{
     },
     server::Server,
 };
-use arc_swap::ArcSwap;
+use pumpkin_util::snapshot::SharedArc;
 use border::Worldborder;
 use bytes::BufMut;
 use chunks::active_chunks::{ActiveChunkTracker, ActivePlayerArea};
@@ -358,17 +358,17 @@ pub struct World {
     pub uuid: Uuid,
     /// The underlying level, responsible for chunk management and terrain generation.
     pub level: Arc<Level>,
-    pub level_info: Arc<ArcSwap<LevelData>>,
+    pub level_info: Arc<SharedArc<LevelData>>,
     pub(crate) metadata_save: Arc<std::sync::Mutex<()>>,
-    /// A map of active players within the world, keyed by their unique UUID.
-    pub players: ArcSwap<Vec<Arc<Player>>>,
+    /// Owned snapshots keep the roster alive across network waits and native callbacks.
+    pub players: SharedArc<Vec<Arc<Player>>>,
     /// Players watching the end credits after leaving this world through the End's exit
     /// portal. Like vanilla `removePlayerImmediately` they are out of the level (not
     /// ticked, tracked or counted here) but still online, so the server finds them.
-    pub players_in_credits: ArcSwap<Vec<Arc<Player>>>,
-    /// A map of active entities within the world, keyed by their unique UUID.
+    pub players_in_credits: SharedArc<Vec<Arc<Player>>>,
+    /// A snapshot of active entities within the world.
     /// This does not include players.
-    pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
+    pub entities: SharedArc<Vec<Arc<dyn EntityBase>>>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
     pub(crate) random: std::sync::Mutex<LegacyRand>,
@@ -422,7 +422,7 @@ pub struct World {
     dimension_data_save_lock: tokio::sync::Mutex<()>,
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
-    pub spawn_state: ArcSwap<SpawnState>,
+    pub spawn_state: SharedArc<SpawnState>,
     natural_spawn_chunk_cache: std::sync::Mutex<NaturalSpawnChunkCache>,
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
     /// Scheduled and random tick buffers, reused every tick.
@@ -551,7 +551,7 @@ impl World {
     #[must_use]
     pub fn load(
         level: Arc<Level>,
-        level_info: Arc<ArcSwap<LevelData>>,
+        level_info: Arc<SharedArc<LevelData>>,
         dimension: Dimension,
         block_registry: Arc<BlockRegistry>,
         server: Weak<Server>,
@@ -602,9 +602,9 @@ impl World {
             level,
             level_info,
             metadata_save: Arc::default(),
-            players: ArcSwap::new(Arc::new(Vec::new())),
-            players_in_credits: ArcSwap::new(Arc::new(Vec::new())),
-            entities: ArcSwap::new(Arc::new(Vec::new())),
+            players: SharedArc::new(Arc::new(Vec::new())),
+            players_in_credits: SharedArc::new(Arc::new(Vec::new())),
+            entities: SharedArc::new(Arc::new(Vec::new())),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
             random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
@@ -645,7 +645,7 @@ impl World {
             raids_tick_lock: std::sync::Mutex::new(()),
             dimension_data_save_lock: tokio::sync::Mutex::new(()),
             dragon_fight,
-            spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
+            spawn_state: SharedArc::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
             active_chunks: RwLock::new(Arc::default()),
             tick_data: std::sync::Mutex::default(),
@@ -4773,7 +4773,7 @@ impl World {
         }
     }
 
-    fn take_from_list(list: &ArcSwap<Vec<Arc<Player>>>, player: &Player) -> Option<Arc<Player>> {
+    fn take_from_list(list: &SharedArc<Vec<Arc<Player>>>, player: &Player) -> Option<Arc<Player>> {
         let mut removed = None;
         list.rcu(|current_list| {
             let mut new_list = (**current_list).clone();

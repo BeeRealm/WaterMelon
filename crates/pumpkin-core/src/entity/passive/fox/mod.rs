@@ -52,6 +52,7 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 use goals::{
     DefendTrustedTargetGoal, FaceplantGoal, FoxBreedGoal, FoxEatBerriesGoal, FoxFloatGoal, FoxGoal,
@@ -173,7 +174,7 @@ pub struct FoxEntity {
     pub variant: AtomicI32,
     pub flags: AtomicU8,
     /// Vanilla's two trust slots.
-    pub trusted: AtomicCell<[Option<Uuid>; 2]>,
+    pub trusted: SharedCell<[Option<Uuid>; 2]>,
     /// Server-side crouch progress, the pounce waits for a full crouch.
     crouch_amount: AtomicCell<f32>,
     /// Server ticks elapsed since starting to hold the current edible mouth item.
@@ -205,7 +206,7 @@ impl FoxEntity {
             ageable_data: AgeableData::default(),
             variant: AtomicI32::new(FoxVariant::DEFAULT.id()),
             flags: AtomicU8::new(0),
-            trusted: AtomicCell::new([None; 2]),
+            trusted: SharedCell::new([None; 2]),
             crouch_amount: AtomicCell::new(0.0),
             ticks_since_eaten: AtomicI32::new(0),
         };

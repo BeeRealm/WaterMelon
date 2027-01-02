@@ -2,7 +2,7 @@ use pumpkin_data::block_state::PistonBehavior;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
-use crossbeam::atomic::AtomicCell;
+use crate::shared_cell::SharedCell;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{
     Block,
@@ -94,7 +94,7 @@ pub struct ArmorStandEntity {
     last_hit_time: AtomicI64,
     disabled_slots: AtomicI32,
 
-    rotation: AtomicCell<PackedRotation>,
+    rotation: SharedCell<PackedRotation>,
 }
 
 impl ArmorStandEntity {
@@ -108,7 +108,7 @@ impl ArmorStandEntity {
             armor_stand_flags: AtomicU8::new(0),
             last_hit_time: AtomicI64::new(0),
             disabled_slots: AtomicI32::new(0),
-            rotation: AtomicCell::new(packed_rotation),
+            rotation: SharedCell::new(packed_rotation),
         }
     }
 

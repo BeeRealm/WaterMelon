@@ -6,8 +6,8 @@ use std::sync::{
 use crate::entity::ai::pathfinder::node::PathType;
 use crate::entity::crackiness::Crackiness;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
+use crate::shared_cell::SharedCell;
 use crate::world::World;
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockState;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component::DataComponent;
@@ -90,7 +90,7 @@ enum Wetness {
 }
 
 pub struct WolfEntity {
-    wetness: AtomicCell<Wetness>,
+    wetness: SharedCell<Wetness>,
     pub mob_entity: MobEntity,
     pub variant: AtomicU8,
     pub sound_variant: AtomicU8,
@@ -113,7 +113,7 @@ impl WolfEntity {
             navigator.set_pathfinding_malus(PathType::DangerPowderSnow, -1.0);
         };
         let wolf = Self {
-            wetness: AtomicCell::new(Wetness::Dry),
+            wetness: SharedCell::new(Wetness::Dry),
             mob_entity,
             variant: AtomicU8::new(WolfVariant::Pale.id()),
             sound_variant: AtomicU8::new(WolfSoundVariant::Classic as u8),

@@ -36,6 +36,7 @@ use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::mob::{Mob, equipment::DEFAULT_EQUIPMENT_DROP_CHANCE};
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
 use crate::server::Server;
+use crate::shared_cell::SharedCell;
 use crate::world::loot::LootContextParameters;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::AttributeModifierSlot;
@@ -121,7 +122,7 @@ pub struct LivingEntity {
     pub hidden_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Vec<Effect>>>,
     pub entity_equipment: Arc<std::sync::Mutex<EntityEquipment>>,
     pub equipment_drop_chances: Arc<std::sync::Mutex<FxHashMap<EquipmentSlot, f32>>>,
-    pub movement_input: AtomicCell<Vector3<f64>>,
+    pub movement_input: SharedCell<Vector3<f64>>,
     speed: AtomicCell<f32>,
     pub equipment_slots: Arc<FxHashMap<usize, EquipmentSlot>>,
 
@@ -134,9 +135,9 @@ pub struct LivingEntity {
     pub climbing: AtomicBool,
 
     /// The position where the entity was last climbing, used for death messages
-    pub climbing_pos: AtomicCell<Option<BlockPos>>,
+    pub climbing_pos: SharedCell<Option<BlockPos>>,
 
-    last_hurt_by_mob: AtomicCell<Option<LastHurtByMob>>,
+    last_hurt_by_mob: SharedCell<Option<LastHurtByMob>>,
     last_hurt_by_mob_timestamp: AtomicI32,
     last_damage_type: std::sync::Mutex<Option<DamageType>>,
     /// Entity id of the last damage source's causing entity, 0 when it had none.
@@ -151,7 +152,7 @@ pub struct LivingEntity {
     /// Tracks combat entries, assisted falls, kill credit, and death messages.
     pub combat_tracker: std::sync::Mutex<CombatTracker>,
 
-    pub last_hurt_by_player: AtomicCell<Option<Uuid>>,
+    pub last_hurt_by_player: SharedCell<Option<Uuid>>,
     pub last_hurt_by_player_memory_time: AtomicI32,
     pub no_action_time: AtomicI32,
 
@@ -159,10 +160,10 @@ pub struct LivingEntity {
     livings_flags: AtomicU8,
 
     /// The last block position the entity occupied, used to trigger location changed effects.
-    pub last_block_pos: AtomicCell<Option<BlockPos>>,
+    pub last_block_pos: SharedCell<Option<BlockPos>>,
 
     /// Vanilla `currentImpulseImpactPos` (persisted as `current_explosion_impact_pos`).
-    pub current_impulse_impact_pos: AtomicCell<Option<Vector3<f64>>>,
+    pub current_impulse_impact_pos: SharedCell<Option<Vector3<f64>>>,
     /// Vanilla `currentImpulseContextResetGraceTime`.
     pub current_impulse_context_reset_grace_time: AtomicI32,
 
@@ -583,8 +584,8 @@ impl LivingEntity {
             discard_friction: AtomicBool::new(false),
             jumping_cooldown: AtomicU8::new(0),
             climbing: AtomicBool::new(false),
-            climbing_pos: AtomicCell::new(None),
-            last_hurt_by_mob: AtomicCell::new(None),
+            climbing_pos: SharedCell::new(None),
+            last_hurt_by_mob: SharedCell::new(None),
             last_hurt_by_mob_timestamp: AtomicI32::new(0),
             last_damage_type: std::sync::Mutex::new(None),
             last_damage_attacker: AtomicI32::new(0),
@@ -592,14 +593,14 @@ impl LivingEntity {
             last_attacking_id: AtomicI32::new(0),
             last_attack_time: AtomicI32::new(0),
             combat_tracker: std::sync::Mutex::new(CombatTracker::new()),
-            last_hurt_by_player: AtomicCell::new(None),
+            last_hurt_by_player: SharedCell::new(None),
             last_hurt_by_player_memory_time: AtomicI32::new(0),
             no_action_time: AtomicI32::new(0),
-            movement_input: AtomicCell::new(Vector3::default()),
+            movement_input: SharedCell::new(Vector3::default()),
             speed: AtomicCell::new(0.0),
             water_movement_speed_multiplier,
-            last_block_pos: AtomicCell::new(None),
-            current_impulse_impact_pos: AtomicCell::new(None),
+            last_block_pos: SharedCell::new(None),
+            current_impulse_impact_pos: SharedCell::new(None),
             current_impulse_context_reset_grace_time: AtomicI32::new(0),
             auto_spin_attack_ticks: AtomicI32::new(0),
             auto_spin_attack_dmg: AtomicCell::new(0.0),

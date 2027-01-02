@@ -1,6 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::data_component_impl::FoodImpl;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
@@ -11,6 +10,7 @@ use crate::entity::mob::Mob;
 use crate::entity::passive::animal::Animal;
 use crate::entity::player::Player;
 use crate::plugin::api::events::entity::entity_toggle_sit::EntityToggleSitEvent;
+use crate::shared_cell::SharedCell;
 
 /// Gate for goals vanilla runs only on wild animals.
 pub fn is_untamed(mob: &dyn Mob) -> bool {
@@ -27,7 +27,7 @@ pub struct TamableData {
     pub ordered_to_sit: AtomicBool,
     /// The synced pose, driven by the sit goals.
     pub in_sitting_pose: AtomicBool,
-    pub owner: AtomicCell<Option<Uuid>>,
+    pub owner: SharedCell<Option<Uuid>>,
 }
 
 impl Default for TamableData {
@@ -36,7 +36,7 @@ impl Default for TamableData {
             is_tame: AtomicBool::new(false),
             ordered_to_sit: AtomicBool::new(false),
             in_sitting_pose: AtomicBool::new(false),
-            owner: AtomicCell::new(None),
+            owner: SharedCell::new(None),
         }
     }
 }

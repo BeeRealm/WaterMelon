@@ -19,7 +19,7 @@ use crate::{
     },
     world::WorldPortalExt,
 };
-use arc_swap::ArcSwap;
+use pumpkin_util::snapshot::SharedArc;
 use crossbeam::queue::SegQueue;
 use dashmap::{DashMap, Entry};
 use pumpkin_config::{chunk::ChunkConfig, lighting::LightingEngineConfig, world::LevelConfig};
@@ -83,8 +83,8 @@ pub type EntitySaver = LevelFileIO<ChunkEntityData>;
 pub struct Level {
     pub seed: Seed,
     biome_zoom_seed: i64,
-    pub world_portal: ArcSwap<Option<Arc<dyn WorldPortalExt>>>,
-    pub chunk_save_hook: ArcSwap<Option<Weak<dyn ChunkSaveHook>>>,
+    pub world_portal: SharedArc<Option<Arc<dyn WorldPortalExt>>>,
+    pub chunk_save_hook: SharedArc<Option<Weak<dyn ChunkSaveHook>>>,
     pub level_folder: Arc<LevelFolder>,
     pub lighting_config: LightingEngineConfig,
 
@@ -118,7 +118,7 @@ pub struct Level {
     pub chunk_saver: Arc<ChunkSaver>,
     entity_saver: Arc<EntitySaver>,
 
-    pub world_gen: ArcSwap<WorldGenerator>,
+    pub world_gen: SharedArc<WorldGenerator>,
 
     /// Handles runtime lighting updates
     pub light_engine: DynamicLightEngine,
@@ -466,9 +466,9 @@ impl Level {
         let level_ref = Arc::new(Self {
             seed,
             biome_zoom_seed: crate::biome::hash_seed(seed.0),
-            world_portal: ArcSwap::new(Arc::new(None)),
-            chunk_save_hook: ArcSwap::new(Arc::new(None)),
-            world_gen: ArcSwap::new(world_gen),
+            world_portal: SharedArc::new(Arc::new(None)),
+            chunk_save_hook: SharedArc::new(Arc::new(None)),
+            world_gen: SharedArc::new(world_gen),
             level_folder,
             lighting_config: level_config.lighting,
             light_engine: DynamicLightEngine::new(),

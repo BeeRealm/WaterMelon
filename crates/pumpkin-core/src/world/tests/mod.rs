@@ -123,6 +123,85 @@ async fn direct_chunk_edit_sends_light_only_for_watched_chunks()
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chunk_resend_skips_a_viewer_still_in_the_source_world()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_world::{chunk::ChunkData, cylindrical_chunk_iterator::Cylindrical};
+
+    let server = TestServer::new();
+    let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let destination = {
+        let _runtime = server.runtime.enter();
+        server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None)?
+    };
+    let (viewer, _peer) = test_support::java_sound_recipient(&server, &source, "Transfer")?;
+    let pos = Vector2::new(0, 0);
+    viewer.watched_section.store(Cylindrical::new(
+        pos,
+        super::chunker::get_view_distance(&viewer),
+    ));
+    for world in [&source, &destination] {
+        world
+            .level
+            .loaded_chunks
+            .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+    }
+    // During a transfer the destination roster can already include the source's viewer.
+    destination.add_player(&viewer)?;
+    assert_eq!(destination.resend_chunk(pos).await, 0);
+    assert!(!viewer.chunk_sender.lock().unwrap().is_chunk_sent(&pos));
+    assert_eq!(source.resend_chunk(pos).await, 1);
+    assert!(viewer.chunk_sender.lock().unwrap().is_chunk_ready(&pos));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chunk_resend_stops_and_discards_completion_when_the_session_detaches()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{entity::ai::test_support, plugin::EventPriority};
+    use pumpkin_data::{dimension::Dimension, packet::clientbound::play::LEVEL_CHUNK_WITH_LIGHT};
+    use pumpkin_world::{chunk::ChunkData, cylindrical_chunk_iterator::Cylindrical};
+
+    struct DetachOnChunk;
+    impl EventRwHandler<PacketSentEvent> for DetachOnChunk {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            if event.packet_id == LEVEL_CHUNK_WITH_LIGHT.0 {
+                event.player.client.clear_player();
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (viewer, _peer) = test_support::java_sound_recipient(&server, &world, "Detach")?;
+    let positions = [Vector2::new(0, 0), Vector2::new(1, 0)];
+    viewer.watched_section.store(Cylindrical::new(
+        positions[0],
+        super::chunker::get_view_distance(&viewer),
+    ));
+    for pos in positions {
+        world
+            .level
+            .loaded_chunks
+            .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+    }
+    server
+        .plugin_manager
+        .register_blocking(Arc::new(DetachOnChunk), EventPriority::Normal, None);
+    // The handler invalidates the first packet before the writer can commit it.
+    assert_eq!(world.resend_chunks(&positions).await, 0);
+    assert!(viewer.client.java().unwrap().player.load().is_none());
+    assert_eq!(viewer.chunk_sender.lock().unwrap().sent_chunks_count(), 0);
+    Ok(())
+}
+
 #[tokio::test]
 async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -585,7 +664,7 @@ async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
             GameProfile {
                 id: Uuid::new_v4(),
                 name: name.into(),
-                properties: arc_swap::ArcSwap::default(),
+                properties: pumpkin_util::snapshot::SharedArc::default(),
                 profile_actions: None,
             },
             PlayerConfig::default(),

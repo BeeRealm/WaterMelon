@@ -89,8 +89,9 @@ use crate::{
         },
     },
     server::Server,
+    shared_cell::SharedCell,
 };
-use arc_swap::ArcSwap;
+use pumpkin_util::snapshot::SharedArc;
 use pumpkin_protocol::{bedrock::server::login::ClientData, codec::var_uint::VarUInt};
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::BedrockMinecraftVersion;
@@ -211,10 +212,10 @@ pub struct BedrockClient {
     session: Arc<NetherNetSession>,
     /// The client's IP address.
     pub address: SocketAddr,
-    pub player: ArcSwap<Option<Arc<Player>>>,
+    pub player: SharedArc<Option<Arc<Player>>>,
     pub protocol_version: AtomicU32,
     pub version: AtomicCell<BedrockMinecraftVersion>,
-    pub client_data: ArcSwap<Option<Arc<ClientData>>>,
+    pub client_data: SharedArc<Option<Arc<ClientData>>>,
     server: std::sync::Weak<Server>,
     /// All Bedrock clients
     /// This list is used to remove the client if the connection gets closed
@@ -242,7 +243,7 @@ pub struct BedrockClient {
     /// Last processed `PlayerAuthInput` tick. Motion for the own player must carry it.
     pub input_tick: AtomicU64,
     /// Client predicted velocity from the last `PlayerAuthInput`. Pushes build on it.
-    pub client_delta: AtomicCell<pumpkin_util::math::vector3::Vector3<f64>>,
+    pub client_delta: SharedCell<pumpkin_util::math::vector3::Vector3<f64>>,
     /// World age of the last server motion sent to the own player.
     pub own_motion_age: AtomicCell<i64>,
     /// `PlayerAuthInput` tick tagged on that last own-player `SetActorMotion`.
@@ -252,19 +253,19 @@ pub struct BedrockClient {
     /// Ids and send times of unanswered `NetworkStackLatency` probes, oldest first.
     pending_latencies: std::sync::Mutex<VecDeque<(u64, Instant)>>,
     next_latency_id: AtomicU64,
-    last_latency_send: AtomicCell<Instant>,
+    last_latency_send: SharedCell<Instant>,
     /// Inputs since the last teleport without handling it. Resent past a threshold.
     pub teleport_unconfirmed_inputs: AtomicU32,
     /// Separate from normal vitals caching so the first rejected use always gets corrected.
-    last_food_rejection_tick: AtomicCell<Option<i32>>,
+    last_food_rejection_tick: SharedCell<Option<i32>>,
     pub client_cache_supported: AtomicBool,
     /// The dynamic stonecutter recipes last sent to the client.
-    pub(crate) stonecutter_recipes: ArcSwap<Box<[pumpkin_data::bedrock_recipe::StonecutterRecipe]>>,
+    pub(crate) stonecutter_recipes: SharedArc<Box<[pumpkin_data::bedrock_recipe::StonecutterRecipe]>>,
     pub blob_cache: std::sync::Mutex<blob_cache::BlobCache>,
     pub streaming_packs: std::sync::Mutex<HashMap<String, BedrockStreamingPack>>,
     /// An notifier that is triggered when this client is closed.
     close_token: CancellationToken,
-    last_seen: Arc<AtomicCell<std::time::Instant>>,
+    last_seen: Arc<SharedCell<std::time::Instant>>,
     incoming_game_packet_send: Sender<RawPacket>,
     incoming_game_packet_recv: Mutex<Option<Receiver<RawPacket>>>,
     /// Packet rate limiter for incoming client packets.
@@ -294,11 +295,11 @@ impl BedrockClient {
             temporary_list_entries: std::sync::Mutex::default(),
             sub_client_login_lock: Mutex::new(()),
             session,
-            player: ArcSwap::new(Arc::new(None)),
+            player: SharedArc::new(Arc::new(None)),
             address,
             protocol_version: AtomicU32::new(0),
             version: AtomicCell::new(BedrockMinecraftVersion::Unknown),
-            client_data: ArcSwap::new(Arc::new(None)),
+            client_data: SharedArc::new(Arc::new(None)),
             server,
             be_clients,
             network_writer: Arc::new(RwLock::new(BedrockBatchEncoder::new())),
@@ -313,21 +314,21 @@ impl BedrockClient {
             next_form_id: AtomicU32::new(0),
             inventory_opened: AtomicBool::new(false),
             input_tick: AtomicU64::new(0),
-            client_delta: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
+            client_delta: SharedCell::new(pumpkin_util::math::vector3::Vector3::default()),
             own_motion_age: AtomicCell::new(i64::MIN),
             own_motion_tick: AtomicU64::new(0),
             push_residual: std::sync::Mutex::default(),
             pending_latencies: std::sync::Mutex::new(VecDeque::new()),
             next_latency_id: AtomicU64::new(1),
-            last_latency_send: AtomicCell::new(Instant::now()),
+            last_latency_send: SharedCell::new(Instant::now()),
             teleport_unconfirmed_inputs: AtomicU32::new(0),
-            last_food_rejection_tick: AtomicCell::new(None),
+            last_food_rejection_tick: SharedCell::new(None),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
-            stonecutter_recipes: ArcSwap::default(),
+            stonecutter_recipes: SharedArc::default(),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
-            last_seen: Arc::new(AtomicCell::new(std::time::Instant::now())),
+            last_seen: Arc::new(SharedCell::new(std::time::Instant::now())),
             incoming_game_packet_send: incoming_send,
             incoming_game_packet_recv: Mutex::new(Some(incoming_recv)),
             packet_limiter,
@@ -361,11 +362,11 @@ impl BedrockClient {
             temporary_list_entries: std::sync::Mutex::default(),
             sub_client_login_lock: Mutex::new(()),
             session: self.session.clone(),
-            player: ArcSwap::new(Arc::new(None)),
+            player: SharedArc::new(Arc::new(None)),
             address: self.address,
             protocol_version: AtomicU32::new(self.protocol_version.load(Ordering::Relaxed)),
             version: AtomicCell::new(self.version.load()),
-            client_data: ArcSwap::new(Arc::new(None)),
+            client_data: SharedArc::new(Arc::new(None)),
             server: self.server.clone(),
             be_clients: self.be_clients.clone(),
             network_writer: self.network_writer.clone(),
@@ -380,18 +381,18 @@ impl BedrockClient {
             next_form_id: AtomicU32::new(0),
             inventory_opened: AtomicBool::new(false),
             input_tick: AtomicU64::new(0),
-            client_delta: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
+            client_delta: SharedCell::new(pumpkin_util::math::vector3::Vector3::default()),
             own_motion_age: AtomicCell::new(i64::MIN),
             own_motion_tick: AtomicU64::new(0),
             push_residual: std::sync::Mutex::default(),
             pending_latencies: std::sync::Mutex::new(VecDeque::new()),
             next_latency_id: AtomicU64::new(1),
-            last_latency_send: AtomicCell::new(Instant::now()),
+            last_latency_send: SharedCell::new(Instant::now()),
             teleport_unconfirmed_inputs: AtomicU32::new(0),
-            last_food_rejection_tick: AtomicCell::new(None),
+            last_food_rejection_tick: SharedCell::new(None),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
-            stonecutter_recipes: ArcSwap::default(),
+            stonecutter_recipes: SharedArc::default(),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
             last_seen: self.last_seen.clone(),

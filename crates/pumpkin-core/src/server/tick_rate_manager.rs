@@ -8,6 +8,7 @@ use pumpkin_util::text::{TextComponent, color::NamedColor};
 
 use crate::entity::player::Player;
 use crate::server::Server;
+use crate::shared_cell::SharedCell;
 const NANOSECONDS_PER_SECOND: i64 = 1_000_000_000;
 /// Vanilla `TickRateManager.MIN_TICKRATE`.
 const MIN_TICKRATE: f32 = 1.0;
@@ -35,7 +36,7 @@ pub struct ServerTickRateManager {
 
     // Sprinting state
     remaining_sprint_ticks: AtomicI64,
-    sprint_tick_start_time: AtomicCell<Instant>,
+    sprint_tick_start_time: SharedCell<Instant>,
     sprint_time_spend: AtomicI64,
     scheduled_current_sprint_ticks: AtomicI64,
     previous_is_frozen: AtomicBool,
@@ -52,7 +53,7 @@ impl ServerTickRateManager {
             run_game_elements: AtomicBool::new(true),
             is_frozen: AtomicBool::new(false),
             remaining_sprint_ticks: AtomicI64::new(0),
-            sprint_tick_start_time: AtomicCell::new(Instant::now()),
+            sprint_tick_start_time: SharedCell::new(Instant::now()),
             sprint_time_spend: AtomicI64::new(0),
             scheduled_current_sprint_ticks: AtomicI64::new(0),
             previous_is_frozen: AtomicBool::new(false),

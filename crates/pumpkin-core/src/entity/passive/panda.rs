@@ -47,6 +47,7 @@ use crate::entity::{
     player::Player,
 };
 use crate::plugin::api::events::entity::entity_drop_item::EntityDropItemEvent;
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 use goals::{PandaBreedGoal, PandaGoal, PandaSitGoal, attack_goal, hurt_by_target_goal};
 use lie_on_back::PandaLieOnBackGoal;
@@ -196,7 +197,7 @@ pub struct PandaEntity {
     /// Vanilla `rollCounter`: the step of the roll in progress.
     roll_counter: AtomicI32,
     /// Vanilla `rollDelta`: the horizontal push the roll keeps up.
-    roll_delta: AtomicCell<Vector3<f64>>,
+    roll_delta: SharedCell<Vector3<f64>>,
     got_bamboo: AtomicBool,
     did_bite: AtomicBool,
 }
@@ -220,7 +221,7 @@ impl PandaEntity {
             sneeze_counter: AtomicI32::new(0),
             unhappy_counter: AtomicI32::new(0),
             roll_counter: AtomicI32::new(0),
-            roll_delta: AtomicCell::new(Vector3::new(0.0, 0.0, 0.0)),
+            roll_delta: SharedCell::new(Vector3::new(0.0, 0.0, 0.0)),
             got_bamboo: AtomicBool::new(false),
             did_bite: AtomicBool::new(false),
         };

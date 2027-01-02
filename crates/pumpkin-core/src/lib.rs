@@ -63,6 +63,7 @@ pub mod logging;
 pub mod net;
 pub mod plugin;
 pub mod server;
+pub mod shared_cell;
 pub mod telemetry;
 #[cfg(test)]
 mod test_support;

@@ -3,7 +3,6 @@ use std::sync::{
     atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockState;
 use pumpkin_data::cow_sound_variant::CowSoundVariant;
 use pumpkin_data::data_component::DataComponent;
@@ -45,6 +44,7 @@ use crate::entity::{
     shearable::{Shearable, shear_by_player},
 };
 use crate::item::items::bucket::{create_filled_result, fill_bucket_stack};
+use crate::shared_cell::SharedCell;
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 
 const MUTATE_CHANCE: i32 = 1024;
@@ -59,7 +59,7 @@ pub struct MooshroomEntity {
     pub ageable_data: AgeableData,
     variant: AtomicI32,
     stew_effects: std::sync::Mutex<Option<SuspiciousStewEffectsImpl>>,
-    last_lightning_bolt_uuid: AtomicCell<Option<Uuid>>,
+    last_lightning_bolt_uuid: SharedCell<Option<Uuid>>,
     /// Claimed by the first shear, so two shears landing at once convert it only once.
     sheared: AtomicBool,
 }
@@ -71,7 +71,7 @@ impl MooshroomEntity {
             ageable_data: AgeableData::default(),
             variant: AtomicI32::new(MooshroomVariant::DEFAULT.id()),
             stew_effects: std::sync::Mutex::new(None),
-            last_lightning_bolt_uuid: AtomicCell::new(None),
+            last_lightning_bolt_uuid: SharedCell::new(None),
             sheared: AtomicBool::new(false),
         };
         let mob_arc = Arc::new(mooshroom);

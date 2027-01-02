@@ -93,7 +93,7 @@ impl BedrockClient {
         let profile = GameProfile {
             id: Uuid::parse_str(&player_data.uuid).map_err(|_| LoginError::InvalidUuid)?,
             name,
-            properties: ArcSwap::new(Arc::new(Vec::new())),
+            properties: SharedArc::new(Arc::new(Vec::new())),
             profile_actions: None,
         };
 

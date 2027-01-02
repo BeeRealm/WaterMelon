@@ -306,7 +306,7 @@ impl Chunk {
                 custom_data: Mutex::new(NbtCompound::new()),
                 sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
                 preserved_tags: Mutex::new(NbtCompound::new()),
-                structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
+                structure_spawn_bounds: crate::chunk::StructureSpawnCache::empty(),
             })),
         ) {
             Self::Proto(proto) => proto,
@@ -367,12 +367,12 @@ impl Chunk {
                             .map(|(k, col)| (*k, col.as_ref())),
                     ),
             );
-            arc_swap::ArcSwapOption::from(Some(Arc::new(crate::chunk::StructureSpawnBounds {
+            crate::chunk::StructureSpawnCache::from(Some(Arc::new(crate::chunk::StructureSpawnBounds {
                 source: None,
                 bounds,
             })))
         } else {
-            arc_swap::ArcSwapOption::empty()
+            crate::chunk::StructureSpawnCache::empty()
         };
 
         let chunk = ChunkData {

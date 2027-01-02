@@ -10,7 +10,6 @@ use crate::entity::attributes::ModifierOperation;
 use crate::entity::mob::spawn::SpawnRuleLevel;
 use pumpkin_data::{BlockStateId, attributes::Attributes};
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{
     damage::DamageType,
     data_component_impl::EquipmentSlot,
@@ -51,6 +50,7 @@ use crate::entity::{
         splash_potion::{SplashPotionEntity, hurts_water_sensitive_entities},
     },
 };
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 
@@ -79,7 +79,7 @@ const ENDERMAN_HUNTS: &[Hunt] = &[Hunt::new(
 pub struct EndermanEntity {
     pub mob_entity: MobEntity,
     neutral_data: NeutralData,
-    carried_block: AtomicCell<Option<BlockStateId>>,
+    carried_block: SharedCell<Option<BlockStateId>>,
     /// Synced CREEPY flag, the open-mouth pose. Anger lives in `NeutralMob`.
     creepy: AtomicBool,
     provoked: AtomicBool,
@@ -93,7 +93,7 @@ impl EndermanEntity {
         let entity = Self {
             mob_entity,
             neutral_data: NeutralData::default(),
-            carried_block: AtomicCell::new(None),
+            carried_block: SharedCell::new(None),
             creepy: AtomicBool::new(false),
             provoked: AtomicBool::new(false),
             speed_boosted: AtomicBool::new(false),

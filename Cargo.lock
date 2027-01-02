@@ -3536,7 +3536,6 @@ dependencies = [
 name = "pumpkin-world"
 version = "0.3.1+26.4.1-26.70"
 dependencies = [
- "arc-swap",
  "bitflags 2.13.2",
  "bytes",
  "criterion",

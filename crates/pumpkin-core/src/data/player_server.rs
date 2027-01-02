@@ -1,8 +1,8 @@
 use crate::{
     entity::{NBTStorage, player::Player},
     server::Server,
+    shared_cell::SharedCell,
 };
-use crossbeam::atomic::AtomicCell;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
@@ -20,7 +20,7 @@ use tracing::{debug, error};
 pub struct ServerPlayerData {
     storage: Arc<PlayerDataStorage>,
     save_interval: Duration,
-    last_save: AtomicCell<Instant>,
+    last_save: SharedCell<Instant>,
 }
 
 impl ServerPlayerData {
@@ -29,7 +29,7 @@ impl ServerPlayerData {
         Self {
             storage: Arc::new(PlayerDataStorage::new(data_path, enabled)),
             save_interval,
-            last_save: AtomicCell::new(Instant::now()),
+            last_save: SharedCell::new(Instant::now()),
         }
     }
 

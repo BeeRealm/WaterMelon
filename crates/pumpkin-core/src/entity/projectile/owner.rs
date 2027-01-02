@@ -1,7 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::data_component_impl::{CanBreakImpl, DataComponentImpl};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
@@ -10,6 +9,7 @@ use uuid::Uuid;
 
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 use pumpkin_data::game_event::GameEvent;
@@ -17,7 +17,7 @@ use pumpkin_data::game_event::GameEvent;
 /// Vanilla `EntityReference`: an entity known by UUID, found in any dimension.
 #[derive(Default)]
 pub struct EntityReference {
-    uuid: AtomicCell<Option<Uuid>>,
+    uuid: SharedCell<Option<Uuid>>,
     /// Vanilla keeps the resolved entity until it is removed. Players are always looked up,
     /// since leaving the server does not mark them removed.
     resolved: Mutex<Option<Weak<dyn EntityBase>>>,
@@ -27,7 +27,7 @@ impl EntityReference {
     #[must_use]
     pub const fn none() -> Self {
         Self {
-            uuid: AtomicCell::new(None),
+            uuid: SharedCell::new(None),
             resolved: Mutex::new(None),
         }
     }
@@ -35,7 +35,7 @@ impl EntityReference {
     #[must_use]
     pub fn new(entity: Option<&Entity>) -> Self {
         Self {
-            uuid: AtomicCell::new(entity.map(|entity| entity.entity_uuid)),
+            uuid: SharedCell::new(entity.map(|entity| entity.entity_uuid)),
             resolved: Mutex::new(None),
         }
     }
@@ -118,7 +118,7 @@ pub struct ProjectileOwner {
     left_owner: AtomicBool,
     has_been_shot: AtomicBool,
     /// Not saved, so a reload can deflect off the same entity again.
-    last_deflected_by: AtomicCell<Option<i32>>,
+    last_deflected_by: SharedCell<Option<i32>>,
 }
 
 impl ProjectileOwner {
@@ -129,7 +129,7 @@ impl ProjectileOwner {
             can_break: Mutex::new(None),
             left_owner: AtomicBool::new(false),
             has_been_shot: AtomicBool::new(false),
-            last_deflected_by: AtomicCell::new(None),
+            last_deflected_by: SharedCell::new(None),
         }
     }
 

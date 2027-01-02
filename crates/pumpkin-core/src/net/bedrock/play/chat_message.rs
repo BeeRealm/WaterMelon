@@ -112,7 +112,7 @@ mod tests {
             let profile = GameProfile {
                 id: Uuid::new_v4(),
                 name: name.into(),
-                properties: arc_swap::ArcSwap::default(),
+                properties: pumpkin_util::snapshot::SharedArc::default(),
                 profile_actions: None,
             };
             let player = Arc::new(Player::new(

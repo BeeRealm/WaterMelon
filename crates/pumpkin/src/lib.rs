@@ -51,6 +51,9 @@ struct GameTestArgs {
 #[derive(Debug, Eq, Parser, PartialEq)]
 #[command(name = "pumpkin")]
 pub struct DedicatedServerOptions {
+    /// Load a trusted native library and check its ABI without starting a world.
+    #[arg(long = "check-native-plugin")]
+    pub check_native_plugin: Option<PathBuf>,
     #[arg(long = "convert-world")]
     pub convert_world: Option<String>,
     #[arg(long = "init-settings", alias = "initSettings")]
@@ -70,7 +73,7 @@ fn parse_dedicated_args(
             .split_once('=')
             .map_or((arg.as_str(), false), |(flag, _)| (flag, true));
         match flag {
-            "--convert-world" => {
+            "--convert-world" | "--check-native-plugin" => {
                 known.push(arg);
                 if !inline_value {
                     known.extend(args.next_if(|value| !value.starts_with('-')));

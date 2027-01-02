@@ -9,7 +9,6 @@ use std::sync::{
     atomic::{AtomicBool, AtomicI32, Ordering::Relaxed},
 };
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{
     BlockState, damage::DamageType, game_event::GameEvent, sound::Sound,
     tracked_data::creaking as tracked_data,
@@ -47,6 +46,7 @@ use crate::{
             entity_damage_by_entity::EntityDamageByEntityEvent,
         },
     },
+    shared_cell::SharedCell,
     world::{World, entity_islands::PassiveBlockWrites},
 };
 
@@ -61,9 +61,9 @@ pub struct CreakingEntity {
     can_move: AtomicBool,
     is_active: AtomicBool,
     is_tearing_down: AtomicBool,
-    home_pos: AtomicCell<Option<HeartHome>>,
+    home_pos: SharedCell<Option<HeartHome>>,
     home_chunk_ticket: Mutex<Option<home::HeartChunkTicket>>,
-    pending_home_feedback: AtomicCell<Option<(BlockPos, bool)>>,
+    pending_home_feedback: SharedCell<Option<(BlockPos, bool)>>,
     attack_animation_remaining_ticks: AtomicI32,
     invulnerability_animation_remaining_ticks: AtomicI32,
     player_stuck_counter: AtomicI32,
@@ -83,9 +83,9 @@ impl CreakingEntity {
             can_move: AtomicBool::new(true),
             is_active: AtomicBool::new(false),
             is_tearing_down: AtomicBool::new(false),
-            home_pos: AtomicCell::new(None),
+            home_pos: SharedCell::new(None),
             home_chunk_ticket: Mutex::new(None),
-            pending_home_feedback: AtomicCell::new(None),
+            pending_home_feedback: SharedCell::new(None),
             attack_animation_remaining_ticks: AtomicI32::new(0),
             invulnerability_animation_remaining_ticks: AtomicI32::new(0),
             player_stuck_counter: AtomicI32::new(0),

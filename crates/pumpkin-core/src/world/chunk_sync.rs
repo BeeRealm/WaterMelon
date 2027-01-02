@@ -14,12 +14,13 @@ use std::collections::hash_map::Entry;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use arc_swap::ArcSwapOption;
 use pumpkin_data::chunk::ChunkStatus;
 use pumpkin_data::{Block, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_protocol::ConnectionState;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
+use pumpkin_util::snapshot::SharedArcOption;
 use pumpkin_world::chunk::io::Dirtiable;
 use pumpkin_world::chunk::palette::{BiomePalette, BlockPalette};
 use pumpkin_world::chunk::{
@@ -32,8 +33,10 @@ use pumpkin_world::tick::scheduler::ChunkTickScheduler;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::block::entities::create_block_entity_for_state;
+use crate::entity::EntityBase;
 use crate::net::ClientPlatform;
 use crate::net::java::chunk_data::light::changed_light_packet;
+use crate::plugin::loader::native::PUMPKIN_CHUNK_RESEND_V1;
 use crate::world::{BlockFlags, World, block_entity_nbt};
 
 /// Options controlling how [`World::restore_chunks_with_options`] restores snapshots.
@@ -152,7 +155,7 @@ impl World {
         if changes.is_empty() {
             return;
         }
-        let players = self.players.load();
+        let players = self.players.load_full();
         for (pos, sections) in changes {
             let mut watchers = players
                 .iter()
@@ -201,6 +204,13 @@ impl World {
     /// receive the update, so clients are never sent chunks outside their view radius.
     /// Returns the total number of chunk sends dispatched across players.
     pub async fn resend_chunks(&self, chunk_positions: &[Vector2<i32>]) -> usize {
+        if let Some(resend) = PUMPKIN_CHUNK_RESEND_V1.get() {
+            return resend(self, chunk_positions).await;
+        }
+        self.resend_chunks_host(chunk_positions).await
+    }
+
+    pub(crate) async fn resend_chunks_host(&self, chunk_positions: &[Vector2<i32>]) -> usize {
         if chunk_positions.is_empty() {
             return 0;
         }
@@ -219,7 +229,7 @@ impl World {
             return 0;
         }
 
-        let players = self.players.load();
+        let players = self.players.load_full();
         let mut total_sent = 0usize;
 
         for player in players.iter() {
@@ -227,12 +237,38 @@ impl World {
                 continue;
             };
 
-            let watched = player.watched_section.load();
+            let session = java_client.player.load_full();
+            if !matches!(session.as_ref(), Some(current) if Arc::ptr_eq(current, player)) {
+                continue;
+            }
+            let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
+            let world = player.world();
+            if !std::ptr::eq(world.as_ref(), self) {
+                continue;
+            }
+            // The writer can run plugin handlers after the caller has suspended.
+            let viewer = player.clone();
+            let is_current = move || {
+                let Some(client) = viewer.client.java() else {
+                    return false;
+                };
+                !client.is_closed()
+                    && matches!(client.connection_state.load(), ConnectionState::Play)
+                    && client.world_transfers.is_empty()
+                    && !viewer.get_entity().is_removed()
+                    && Arc::ptr_eq(&viewer.world(), &world)
+                    && Arc::ptr_eq(&client.player.load_full(), &session)
+                    && world
+                        .get_player_by_uuid(viewer.gameprofile.id)
+                        .is_some_and(|current| Arc::ptr_eq(&current, &viewer))
+                    && viewer.chunk_send_epoch.load(Ordering::Relaxed) == epoch
+            };
             let to_send: Vec<SyncChunk> = {
                 let sender = player
                     .chunk_sender
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
+                let watched = player.watched_section.load();
                 chunks
                     .iter()
                     .filter(|chunk| {
@@ -243,12 +279,13 @@ impl World {
                     .collect()
             };
 
-            if to_send.is_empty() {
+            if to_send.is_empty() || !is_current() {
                 continue;
             }
 
-            let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
-            let outcome = java_client.send_chunks(&to_send).await;
+            let outcome = java_client
+                .send_chunks_if(&to_send, is_current.clone())
+                .await;
             total_sent += outcome.sent.len();
 
             if !outcome.sent.is_empty() {
@@ -256,7 +293,7 @@ impl World {
                     .chunk_sender
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch {
+                if is_current() {
                     for pos in outcome.sent {
                         sender.mark_sent_out_of_band(pos);
                     }
@@ -455,7 +492,7 @@ impl World {
                     custom_data: Mutex::new(NbtCompound::new()),
                     sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
                     preserved_tags: Mutex::new(NbtCompound::new()),
-                    structure_spawn_bounds: ArcSwapOption::empty(),
+                    structure_spawn_bounds: SharedArcOption::empty(),
                 });
                 self.level
                     .loaded_chunks
@@ -481,7 +518,7 @@ impl World {
                 restored_positions.iter().copied().collect();
             let to_remove: Vec<_> = self
                 .entities
-                .load()
+                .load_full()
                 .iter()
                 .filter(|entity| {
                     entity.get_player().is_none()
@@ -510,7 +547,7 @@ impl World {
         if changes.is_empty() {
             return;
         }
-        let players = self.players.load();
+        let players = self.players.load_full();
         if players.is_empty() {
             return;
         }

@@ -370,7 +370,7 @@ mod scoreboard_tests {
         let profile = GameProfile {
             id: uuid::Uuid::from_u128(1),
             name: "bedrock".to_owned(),
-            properties: arc_swap::ArcSwap::default(),
+            properties: pumpkin_util::snapshot::SharedArc::default(),
             profile_actions: None,
         };
         let player = Arc::new(Player::new(
@@ -430,7 +430,7 @@ mod scoreboard_tests {
             GameProfile {
                 id: uuid::Uuid::from_u128(2),
                 name: "staged".to_owned(),
-                properties: arc_swap::ArcSwap::default(),
+                properties: pumpkin_util::snapshot::SharedArc::default(),
                 profile_actions: None,
             },
             PlayerConfig::default(),

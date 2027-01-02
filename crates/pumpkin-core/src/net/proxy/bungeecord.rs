@@ -1,4 +1,4 @@
-use arc_swap::ArcSwap;
+use pumpkin_util::snapshot::SharedArc;
 use std::sync::Arc;
 use std::{net::IpAddr, net::SocketAddr};
 use thiserror::Error;
@@ -121,7 +121,7 @@ pub fn bungeecord_login(
         GameProfile {
             id,
             name,
-            properties: ArcSwap::new(Arc::new(properties)),
+            properties: SharedArc::new(Arc::new(properties)),
             profile_actions: None,
         },
     ))

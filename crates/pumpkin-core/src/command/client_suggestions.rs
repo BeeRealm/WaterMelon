@@ -478,7 +478,7 @@ mod tests {
         time::Duration,
     };
 
-    use arc_swap::ArcSwap;
+    use pumpkin_util::snapshot::SharedArc;
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
     use pumpkin_data::packet::CURRENT_MC_VERSION;
     use pumpkin_protocol::{
@@ -611,7 +611,7 @@ mod tests {
         let profile = GameProfile {
             id: Uuid::new_v4(),
             name: "CmdEventTest".into(),
-            properties: ArcSwap::from_pointee(vec![]),
+            properties: SharedArc::from_pointee(vec![]),
             profile_actions: None,
         };
         let mut client =

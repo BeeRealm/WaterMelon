@@ -19,6 +19,7 @@ use crate::entity::{
     ai::{goal::Goal, pathfinder::node::PathType},
     mob::{Mob, MobEntity},
 };
+use crate::shared_cell::SharedCell;
 
 const SQUID_FLEE_SPEED: f64 = 3.0;
 const SQUID_FLEE_MIN_DISTANCE: f64 = 5.0;
@@ -37,7 +38,7 @@ const INK_PARTICLE_SPEED: f32 = 0.1;
 pub(crate) const DEFAULT_GRAVITY: f64 = 0.08;
 
 pub struct SquidData {
-    movement_vector: AtomicCell<Vector3<f64>>,
+    movement_vector: SharedCell<Vector3<f64>>,
     tentacle_movement: AtomicCell<f32>,
     tentacle_speed: AtomicCell<f32>,
     x_body_rot: AtomicCell<f32>,
@@ -52,7 +53,7 @@ impl SquidData {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .set_pathfinding_malus(PathType::Water, 0.0);
         let data = Arc::new(Self {
-            movement_vector: AtomicCell::new(Vector3::default()),
+            movement_vector: SharedCell::new(Vector3::default()),
             tentacle_movement: AtomicCell::new(0.0),
             tentacle_speed: AtomicCell::new(
                 1.0 / (rand::rng().random::<f32>() + 1.0) * TENTACLE_SPEED_SCALE,

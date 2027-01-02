@@ -25,6 +25,7 @@ use crate::entity::{
     push_entity,
 };
 use crate::plugin::api::events::entity::slime_split::SlimeSplitEvent;
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 
 const MIN_SIZE: i32 = 1;
@@ -46,7 +47,7 @@ pub struct CubeMobData {
     pub squish: AtomicCell<f32>,
     pub target_squish: AtomicCell<f32>,
     pub o_squish: AtomicCell<f32>,
-    pub speed_modifier: AtomicCell<Option<f64>>,
+    pub speed_modifier: SharedCell<Option<f64>>,
 }
 
 impl Default for CubeMobData {
@@ -59,7 +60,7 @@ impl Default for CubeMobData {
             squish: AtomicCell::new(0.0),
             target_squish: AtomicCell::new(0.0),
             o_squish: AtomicCell::new(0.0),
-            speed_modifier: AtomicCell::new(None),
+            speed_modifier: SharedCell::new(None),
         }
     }
 }

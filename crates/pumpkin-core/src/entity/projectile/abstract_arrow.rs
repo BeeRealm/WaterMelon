@@ -2,7 +2,6 @@ use pumpkin_data::entity::EntityType;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockStateId;
 use pumpkin_data::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
@@ -18,6 +17,7 @@ use super::{HitOutcome, ProjectileHit, compute_margin, hit_target_or_deflect_sel
 use crate::entity::player::advancement::predicate::KilledArrowVictim;
 use crate::entity::{Entity, EntityBase, MoverType};
 use crate::server::Server;
+use crate::shared_cell::SharedCell;
 
 /// How long an arrow lies in the ground before it despawns.
 pub const DESPAWN_TIME: u32 = 1200;
@@ -35,7 +35,7 @@ pub struct ArrowFlight {
     pub life: AtomicU32,
     pub shake_time: AtomicU8,
     /// The block the arrow is stuck in, it falls once that block changes.
-    pub last_state: AtomicCell<Option<BlockStateId>>,
+    pub last_state: SharedCell<Option<BlockStateId>>,
     /// Entities a piercing arrow already went through.
     pub pierced: Mutex<Vec<i32>>,
     /// Snapshots of pierced entities that died from a hit on this arrow's flight.
@@ -56,7 +56,7 @@ impl ArrowFlight {
             in_ground_time: AtomicU32::new(0),
             life: AtomicU32::new(0),
             shake_time: AtomicU8::new(0),
-            last_state: AtomicCell::new(None),
+            last_state: SharedCell::new(None),
             pierced: Mutex::new(Vec::new()),
             pierced_and_killed: Mutex::new(Vec::new()),
         }

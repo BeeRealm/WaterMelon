@@ -35,7 +35,7 @@ use super::{EventPriority, Payload};
 /// # Fields
 /// - `metadata`: Metadata of the plugin.
 /// - `server`: A reference to the server on which the plugin operates.
-/// - `handlers`: A map of event handlers, wrapped in `ArcSwap` for lock-free read access across threads.
+/// - `handlers`: A shared snapshot of the registered event handlers.
 #[repr(C)]
 pub struct Context {
     metadata: PluginMetadata,

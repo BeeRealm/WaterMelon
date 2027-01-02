@@ -3,7 +3,6 @@ use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 
-use crossbeam::atomic::AtomicCell;
 
 use pumpkin_data::BlockDirection;
 use pumpkin_data::data_component_impl::EquipmentSlot;
@@ -44,6 +43,7 @@ use crate::entity::{
     },
     projectile::evoker_fangs::EvokerFangsEntity,
 };
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 
@@ -88,7 +88,7 @@ pub struct EvokerEntity {
     pub raider_data: RaiderData,
     spell_casting_tick_count: AtomicI32,
     current_spell: AtomicU8,
-    wololo_target_id: AtomicCell<Option<i32>>,
+    wololo_target_id: SharedCell<Option<i32>>,
 }
 
 impl EvokerEntity {
@@ -100,7 +100,7 @@ impl EvokerEntity {
             raider_data: RaiderData::default(),
             spell_casting_tick_count: AtomicI32::new(0),
             current_spell: AtomicU8::new(IllagerSpell::None as u8),
-            wololo_target_id: AtomicCell::new(None),
+            wololo_target_id: SharedCell::new(None),
         };
         let mob_arc = Arc::new(evoker);
         let mob_weak: Weak<Self> = Arc::downgrade(&mob_arc);

@@ -11,6 +11,7 @@ use crate::entity::projectile::{
     ProjectileHit, get_hit_result_on_move_vector, hit_target_or_deflect_self, update_rotation,
 };
 use crate::plugin::player::fish::{PlayerFishEvent, PlayerFishState};
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 use crate::world::loot::{LootContextParameters, LootTableHandle, generate_loot_from_handle};
 use crate::{
@@ -63,7 +64,7 @@ pub struct FishingBobberEntity {
     owner_id: i32,
     hand: Hand,
     hooked_entity_id: AtomicI32,
-    state: AtomicCell<HookState>,
+    state: SharedCell<HookState>,
     life: AtomicI32,
     wait_countdown: AtomicI32,
     bite_countdown: AtomicI32,
@@ -119,7 +120,7 @@ impl FishingBobberEntity {
             owner_id,
             hand,
             hooked_entity_id: AtomicI32::new(0),
-            state: AtomicCell::new(HookState::Flying),
+            state: SharedCell::new(HookState::Flying),
             life: AtomicI32::new(0),
             wait_countdown: AtomicI32::new(0),
             bite_countdown: AtomicI32::new(0),

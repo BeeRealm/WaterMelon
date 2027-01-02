@@ -13,7 +13,6 @@ mod tnt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
@@ -35,6 +34,7 @@ use crate::entity::vehicle::vehicle::{VehicleEntity, creative_attacker};
 use crate::entity::velocity_transfer::{self, CartClass, ExchangeRule, Motion};
 use crate::entity::{Entity, EntityBase, MoverType, living::LivingEntity, player::Player};
 use crate::server::Server;
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 use behavior::MinecartBehavior;
 use chest::ChestMinecart;
@@ -210,7 +210,7 @@ pub struct AbstractMinecart {
     behavior: MinecartBehavior,
     on_rails: AtomicBool,
     flipped: AtomicBool,
-    custom_display_block: AtomicCell<Option<BlockStateId>>,
+    custom_display_block: SharedCell<Option<BlockStateId>>,
     display_offset: AtomicI32,
 }
 
@@ -236,7 +236,7 @@ impl AbstractMinecart {
             behavior,
             on_rails: AtomicBool::new(false),
             flipped: AtomicBool::new(false),
-            custom_display_block: AtomicCell::new(None),
+            custom_display_block: SharedCell::new(None),
             display_offset: AtomicI32::new(kind.default_display_offset()),
         }
     }

@@ -5,7 +5,7 @@ use crate::{
     },
     server::Server,
 };
-use arc_swap::ArcSwap;
+use pumpkin_util::snapshot::SharedArc;
 use pumpkin_auth::jwt::AuthError;
 use pumpkin_protocol::bedrock::{
     client::{

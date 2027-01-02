@@ -2,7 +2,6 @@ use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::Block;
 use pumpkin_data::block_properties::{ChestLikeProperties, ChestType, JukeboxLikeProperties};
 use pumpkin_data::data_component_impl::JukeboxPlayableImpl;
@@ -24,6 +23,7 @@ use rand::RngExt;
 use crate::block::entities::BlockEntity;
 use crate::entity::Entity;
 use crate::entity::item::ItemEntity;
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 use pumpkin_inventory::{Clearable, Inventory};
 
@@ -61,7 +61,7 @@ pub struct JukeboxBlockEntity {
     /// The record item stored in the jukebox (`RecordItem` in NBT)
     item: Mutex<ItemStack>,
     song_player: Mutex<SongPlayer>,
-    playlist_position: AtomicCell<Option<i32>>,
+    playlist_position: SharedCell<Option<i32>>,
     dirty: AtomicBool,
     comparator_dirty: AtomicBool,
 }
@@ -101,7 +101,7 @@ impl BlockEntity for JukeboxBlockEntity {
             world: OnceLock::new(),
             item: Mutex::new(item),
             song_player: Mutex::new(song_player),
-            playlist_position: AtomicCell::new(nbt.get_int(PLAYLIST_POSITION_NBT_KEY)),
+            playlist_position: SharedCell::new(nbt.get_int(PLAYLIST_POSITION_NBT_KEY)),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
         }
@@ -232,7 +232,7 @@ impl JukeboxBlockEntity {
             world: OnceLock::new(),
             item: Mutex::new(ItemStack::EMPTY.clone()),
             song_player: Mutex::new(SongPlayer::default()),
-            playlist_position: AtomicCell::new(None),
+            playlist_position: SharedCell::new(None),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
         }

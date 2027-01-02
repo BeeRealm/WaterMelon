@@ -133,7 +133,7 @@ impl Client {
         let profile = GameProfile {
             id: Uuid::from_u128(id.into()),
             name: format!("player{id}"),
-            properties: arc_swap::ArcSwap::default(),
+            properties: pumpkin_util::snapshot::SharedArc::default(),
             profile_actions: None,
         };
         let mut client =

@@ -20,9 +20,10 @@ use std::time::{Duration, Instant};
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
+use crate::shared_cell::SharedCell;
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard, criteria::ObjectiveCriterion};
 use advancement::PlayerAdvancement;
-use arc_swap::ArcSwap;
+use pumpkin_util::snapshot::SharedArc;
 use crossbeam::atomic::AtomicCell;
 use crossbeam::channel::Receiver;
 use crossbeam::queue::SegQueue;
@@ -718,21 +719,21 @@ pub struct Player {
     /// The player's `EnderChest` inventory.
     pub ender_chest_inventory: Arc<EnderChestInventory>,
     /// The player's configuration settings. Changes when the player changes their settings.
-    pub config: ArcSwap<PlayerConfig>,
+    pub config: SharedArc<PlayerConfig>,
     /// The player's current gamemode (e.g., Survival, Creative, Adventure).
     pub gamemode: AtomicCell<GameMode>,
     /// The player's previous gamemode
     pub previous_gamemode: AtomicCell<Option<GameMode>>,
     /// The entity ID of the entity that the player is currently spectating/camera targeting.
-    pub camera_target_id: AtomicCell<Option<i32>>,
+    pub camera_target_id: SharedCell<Option<i32>>,
     /// The player's spawnpoint
     pub respawn_point: std::sync::Mutex<Option<RespawnPoint>>,
     /// The player's last death location (vanilla `ServerPlayer.lastDeathLocation`).
     pub last_death_location: std::sync::Mutex<Option<(ResourceLocation, BlockPos)>>,
     /// The player's sleep status
-    pub sleeping_since: AtomicCell<Option<u8>>,
+    pub sleeping_since: SharedCell<Option<u8>>,
     /// Head position of the bed the player is currently sleeping in.
-    pub sleeping_bed_pos: AtomicCell<Option<BlockPos>>,
+    pub sleeping_bed_pos: SharedCell<Option<BlockPos>>,
     /// Whether the player is ignored when calculating the percentage of sleeping players needed to skip the night.
     pub sleeping_ignored: AtomicBool,
     /// Set while `PlayerBedLeaveEvent` runs, so a handler that teleports the player does not
@@ -743,17 +744,17 @@ pub struct Player {
     /// Manages the player's hunger level.
     pub hunger_manager: HungerManager,
     /// The ID of the currently open container (if any).
-    pub open_container: AtomicCell<Option<u64>>,
+    pub open_container: SharedCell<Option<u64>>,
     /// The block position of the currently open container screen (if any).
-    pub open_container_pos: AtomicCell<Option<BlockPos>>,
+    pub open_container_pos: SharedCell<Option<BlockPos>>,
     pending_equipment_events: SegQueue<pumpkin_data::game_event::GameEvent>,
-    pub(crate) open_container_vehicle: AtomicCell<Option<Arc<dyn EntityBase>>>,
+    pub(crate) open_container_vehicle: SharedCell<Option<Arc<dyn EntityBase>>>,
     /// Sync id and Bedrock equipment slot of an open mount screen.
-    bedrock_mount_screen: AtomicCell<Option<(u8, usize)>>,
+    bedrock_mount_screen: SharedCell<Option<(u8, usize)>>,
     /// The village position where Raid Omen was triggered.
-    pub raid_omen_position: AtomicCell<Option<BlockPos>>,
+    pub raid_omen_position: SharedCell<Option<BlockPos>>,
     /// Starting position when riding a vehicle in lava (for advancement tracking).
-    pub entered_lava_pos: AtomicCell<Option<Vector3<f64>>>,
+    pub entered_lava_pos: SharedCell<Option<Vector3<f64>>>,
     /// The item currently being held by the player.
     pub carried_item: Mutex<Option<ItemStack>>,
     /// The player's abilities and special powers.
@@ -764,7 +765,7 @@ pub struct Player {
     pub abilities: std::sync::Mutex<Abilities>,
     /// Player statistics
     pub stats: std::sync::Mutex<statistics::Statistics>,
-    scoreboard_values: AtomicCell<Option<ScoreboardPlayerValues>>,
+    scoreboard_values: SharedCell<Option<ScoreboardPlayerValues>>,
     /// The current stage of block destruction of the block the player is breaking.
     pub current_block_destroy_stage: AtomicI32,
     /// The per-tick block destruction progress last sent to Bedrock clients.
@@ -793,9 +794,9 @@ pub struct Player {
     /// The pending teleport information, including the teleport ID and target location.
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
     /// The coordinates of the chunk section the player is currently watching.
-    pub watched_section: AtomicCell<Cylindrical>,
+    pub watched_section: SharedCell<Cylindrical>,
     /// The last time the player performed an action (for idle timeout).
-    pub last_action_time: AtomicCell<Instant>,
+    pub last_action_time: SharedCell<Instant>,
     /// The ping in millis.
     pub ping: AtomicU32,
     /// The amount of ticks since the player's last attack.
@@ -835,7 +836,7 @@ pub struct Player {
     pub held_chunk_tickets: Mutex<Option<HeldChunkTickets>>,
     pub chunk_send_epoch: AtomicU32,
     pub has_played_before: AtomicBool,
-    root_vehicle_uuid: AtomicCell<Option<Uuid>>,
+    root_vehicle_uuid: SharedCell<Option<Uuid>>,
     pub chat_session: Arc<Mutex<ChatSession>>,
     pub signature_cache: Mutex<MessageCache>,
     pending_item_refunds: Mutex<Vec<ItemStack>>,
@@ -853,11 +854,11 @@ pub struct Player {
     pub tab_list_latency: AtomicI32,
     pub tab_list_listed: AtomicBool,
     pub(crate) tab_list_visibility: Mutex<()>,
-    pub per_player_time: AtomicCell<Option<(u64, bool)>>,
+    pub per_player_time: SharedCell<Option<(u64, bool)>>,
     pub per_player_weather: AtomicCell<Option<PlayerWeather>>,
     pub custom_scoreboard: std::sync::Mutex<Option<CustomScoreboard>>,
-    pub compass_target: AtomicCell<Option<pumpkin_util::math::position::BlockPos>>,
-    pub respawn_location: AtomicCell<Option<pumpkin_util::math::position::BlockPos>>,
+    pub compass_target: SharedCell<Option<pumpkin_util::math::position::BlockPos>>,
+    pub respawn_location: SharedCell<Option<pumpkin_util::math::position::BlockPos>>,
     /// Viewer-local entity UUIDs, including player profiles. Kept under its original API name.
     pub hidden_players: Mutex<std::collections::HashSet<uuid::Uuid>>,
     pub advancements: Arc<Mutex<PlayerAdvancement>>,
@@ -867,7 +868,7 @@ pub struct Player {
     /// Ticks spent gliding, vanilla `fallFlyTicks`
     pub fall_fly_ticks: AtomicI32,
     pub fishing_bobber: AtomicI32,
-    pub bedrock_skin: arc_swap::ArcSwap<pumpkin_protocol::bedrock::client::Skin>,
+    pub bedrock_skin: SharedArc<pumpkin_protocol::bedrock::client::Skin>,
     pub seen_credits: AtomicBool,
     /// Vanilla `wonGame`: the credits are rolling and the client's `PERFORM_RESPAWN`
     /// takes the player out of the End.
@@ -1115,7 +1116,7 @@ impl Player {
         Self {
             living_entity,
             shoulders: Mutex::new(shoulders::Shoulders::default()),
-            config: ArcSwap::new(Arc::new(config)),
+            config: SharedArc::new(Arc::new(config)),
             pending_kills: tokio::sync::RwLock::default(),
             disconnecting_simulated: AtomicBool::new(false),
             advancements: Arc::new(Mutex::new(
@@ -1134,13 +1135,13 @@ impl Player {
             current_block_breaking_speed: AtomicU32::new(0),
             enchantment_seed: AtomicI32::new(rand::random()),
             fall_fly_ticks: AtomicI32::new(0),
-            open_container: AtomicCell::new(None),
-            open_container_pos: AtomicCell::new(None),
+            open_container: SharedCell::new(None),
+            open_container_pos: SharedCell::new(None),
             pending_equipment_events: SegQueue::new(),
-            open_container_vehicle: AtomicCell::new(None),
-            bedrock_mount_screen: AtomicCell::new(None),
-            raid_omen_position: AtomicCell::new(None),
-            entered_lava_pos: AtomicCell::new(None),
+            open_container_vehicle: SharedCell::new(None),
+            bedrock_mount_screen: SharedCell::new(None),
+            raid_omen_position: SharedCell::new(None),
+            entered_lava_pos: SharedCell::new(None),
             tick_counter: AtomicI32::new(0),
             start_mining_time: AtomicI32::new(0),
             last_input: AtomicI8::new(0),
@@ -1157,27 +1158,27 @@ impl Player {
             delayed_tick_start: AtomicI32::new(0),
             abilities: std::sync::Mutex::new(abilities),
             stats: std::sync::Mutex::new(statistics::Statistics::default()),
-            scoreboard_values: AtomicCell::new(None),
+            scoreboard_values: SharedCell::new(None),
             gamemode: AtomicCell::new(gamemode),
             previous_gamemode: AtomicCell::new(None),
-            camera_target_id: AtomicCell::new(None),
+            camera_target_id: SharedCell::new(None),
             is_movement_locked: AtomicBool::new(false),
             // TODO: Send the CPlayerSpawnPosition packet when the client connects with proper values
             respawn_point: std::sync::Mutex::new(None),
             last_death_location: std::sync::Mutex::new(None),
-            sleeping_since: AtomicCell::new(None),
-            sleeping_bed_pos: AtomicCell::new(None),
+            sleeping_since: SharedCell::new(None),
+            sleeping_bed_pos: SharedCell::new(None),
             sleeping_ignored: AtomicBool::new(false),
             firing_bed_leave_event: AtomicBool::new(false),
             // We want this to be an impossible watched section so that `chunker::update_position`
             // will mark chunks as watched for a new join rather than a respawn.
             // (We left shift by one so we can search around that chunk)
-            watched_section: AtomicCell::new(Cylindrical::new(
+            watched_section: SharedCell::new(Cylindrical::new(
                 Vector2::new(0, 0),
                 // Since 1 is not possible in vanilla it is used as uninit
                 NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
             )),
-            last_action_time: AtomicCell::new(std::time::Instant::now()),
+            last_action_time: SharedCell::new(std::time::Instant::now()),
             ping: AtomicU32::new(0),
             last_attacked_ticks: AtomicU32::new(0),
             pending_attack: AtomicCell::new(None),
@@ -1218,7 +1219,7 @@ impl Player {
             last_food_saturation: AtomicBool::new(true),
             subscribed_debug_sample: AtomicBool::new(false),
             has_played_before: AtomicBool::new(false),
-            root_vehicle_uuid: AtomicCell::new(None),
+            root_vehicle_uuid: SharedCell::new(None),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
             signature_cache: Mutex::new(MessageCache::default()),
             pending_item_refunds: Mutex::default(),
@@ -1236,14 +1237,14 @@ impl Player {
             tab_list_latency: AtomicI32::new(0),
             tab_list_listed: AtomicBool::new(true),
             tab_list_visibility: Mutex::new(()),
-            per_player_time: AtomicCell::new(None),
+            per_player_time: SharedCell::new(None),
             per_player_weather: AtomicCell::new(None),
             custom_scoreboard: std::sync::Mutex::new(None),
-            compass_target: AtomicCell::new(None),
-            respawn_location: AtomicCell::new(None),
+            compass_target: SharedCell::new(None),
+            respawn_location: SharedCell::new(None),
             hidden_players: Mutex::new(std::collections::HashSet::new()),
             fishing_bobber: AtomicI32::new(-1),
-            bedrock_skin: ArcSwap::new(Arc::new(bedrock_skin)),
+            bedrock_skin: SharedArc::new(Arc::new(bedrock_skin)),
             seen_credits: AtomicBool::new(false),
             won_game: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
@@ -11568,7 +11569,7 @@ mod tests {
         time::Duration,
     };
 
-    use arc_swap::ArcSwap;
+    use pumpkin_util::snapshot::SharedArc;
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
     use pumpkin_data::{Block, packet::CURRENT_MC_VERSION, screen::WindowType};
     use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
@@ -12194,7 +12195,7 @@ mod tests {
         let profile = GameProfile {
             id: Uuid::new_v4(),
             name: "TransferTest".into(),
-            properties: ArcSwap::from_pointee(vec![]),
+            properties: SharedArc::from_pointee(vec![]),
             profile_actions: None,
         };
         let mut client =

@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicI32, Ordering},
 };
 
-use arc_swap::{ArcSwap, ArcSwapOption};
+use pumpkin_util::snapshot::{SharedArc, SharedArcOption};
 use pumpkin_data::{
     Block,
     entity::{EntityStatus, EntityType},
@@ -30,7 +30,7 @@ use crate::{
 
 const DELAY_TAG: &str = "Delay";
 
-type SpawnEntry = ArcSwap<SpawnData>;
+type SpawnEntry = SharedArc<SpawnData>;
 
 pub struct BaseSpawner {
     pub delay: AtomicI32,
@@ -41,7 +41,7 @@ pub struct BaseSpawner {
     pub max_nearby_entities: i32,
     pub required_player_range: i32,
     // A selected potential and the current entry share egg edits, unlike separately decoded tags.
-    next_spawn_data: ArcSwapOption<SpawnEntry>,
+    next_spawn_data: SharedArcOption<SpawnEntry>,
     potentials: Vec<(i32, Arc<SpawnEntry>)>,
 }
 
@@ -55,10 +55,10 @@ impl BaseSpawner {
             spawn_range: MobSpawnerBlockEntity::DEFAULT_SPAWN_RANGE,
             max_nearby_entities: MobSpawnerBlockEntity::DEFAULT_MAX_NEARBY_ENTITIES,
             required_player_range: MobSpawnerBlockEntity::DEFAULT_REQUIRED_PLAYER_RANGE,
-            next_spawn_data: ArcSwapOption::from(
+            next_spawn_data: SharedArcOption::from(
                 entity_type
                     .map(SpawnData::from_entity_type)
-                    .map(ArcSwap::from_pointee)
+                    .map(SharedArc::from_pointee)
                     .map(Arc::new),
             ),
             potentials: Vec::new(),
@@ -116,7 +116,7 @@ impl BaseSpawner {
         let next = nbt
             .get_compound("SpawnData")
             .and_then(SpawnData::from_nbt)
-            .map(ArcSwap::from_pointee)
+            .map(SharedArc::from_pointee)
             .map(Arc::new);
         let potentials = nbt
             .get_list("SpawnPotentials")
@@ -130,7 +130,7 @@ impl BaseSpawner {
                         total = total.checked_add(weight)?;
                         Some((
                             weight,
-                            Arc::new(ArcSwap::from_pointee(SpawnData::from_nbt(
+                            Arc::new(SharedArc::from_pointee(SpawnData::from_nbt(
                                 tag.get_compound("data")?,
                             )?)),
                         ))
@@ -146,7 +146,7 @@ impl BaseSpawner {
             spawn_range,
             max_nearby_entities,
             required_player_range,
-            next_spawn_data: ArcSwapOption::from(next),
+            next_spawn_data: SharedArcOption::from(next),
             potentials,
         }
     }

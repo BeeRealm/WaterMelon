@@ -4,7 +4,6 @@ use std::sync::{
     atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
-use crossbeam::atomic::AtomicCell;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::block_properties::TurtleEggLikeProperties;
 use pumpkin_data::damage::DamageType;
@@ -48,6 +47,7 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
+use crate::shared_cell::SharedCell;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 
@@ -99,8 +99,8 @@ pub struct TurtleEntity {
     has_egg: AtomicBool,
     laying_egg: AtomicBool,
     lay_egg_counter: AtomicI32,
-    home_pos: AtomicCell<BlockPos>,
-    travel_pos: AtomicCell<Option<BlockPos>>,
+    home_pos: SharedCell<BlockPos>,
+    travel_pos: SharedCell<Option<BlockPos>>,
     going_home: AtomicBool,
 }
 
@@ -129,8 +129,8 @@ impl TurtleEntity {
             has_egg: AtomicBool::new(false),
             laying_egg: AtomicBool::new(false),
             lay_egg_counter: AtomicI32::new(0),
-            home_pos: AtomicCell::new(BlockPos::ZERO),
-            travel_pos: AtomicCell::new(None),
+            home_pos: SharedCell::new(BlockPos::ZERO),
+            travel_pos: SharedCell::new(None),
             going_home: AtomicBool::new(false),
         };
         let mob_arc = Arc::new(turtle);
