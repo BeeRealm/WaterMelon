@@ -1,6 +1,7 @@
 pub mod context;
 pub mod events;
 pub mod gui;
+mod lethal_damage;
 pub mod tab_list;
 pub mod title;
 pub mod world_audience;
