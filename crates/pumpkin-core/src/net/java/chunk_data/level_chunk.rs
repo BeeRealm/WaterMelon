@@ -2,6 +2,7 @@
 
 use super::light;
 use super::util::write_compound_nbt;
+use crate::block::entities::{block_entity_type_ids, uses_empty_chunk_tag};
 use pumpkin_data::block_properties::{TrialSpawnerLikeProperties, TrialSpawnerState};
 use pumpkin_data::packet::clientbound::play::LEVEL_CHUNK_WITH_LIGHT;
 use pumpkin_nbt::compound::NbtCompound;
@@ -123,7 +124,7 @@ impl CChunkData<'_> {
 
         // Snapshot NBT separately so the section and pending-entity locks never overlap.
         let mut entities_buf = Vec::new();
-        let trials = self.write_block_entities(&mut entities_buf, version)?;
+        let (mut entity_count, trials) = self.write_block_entities(&mut entities_buf, version)?;
         let mut sections_buf = Vec::new();
         {
             let block_sections =
@@ -134,6 +135,12 @@ impl CChunkData<'_> {
                 sections_buf.write_i16_be(block_palette.non_air_block_count() as i16)?;
                 sections_buf.write_i16_be(block_palette.liquid_block_count() as i16)?;
                 write_palette(&mut sections_buf, block_palette.convert_network())?;
+                entity_count += write_render_entities(
+                    &mut entities_buf,
+                    version,
+                    block_palette,
+                    chunk.section.min_y + (section_index * BlockPalette::SIZE) as i32,
+                )?;
 
                 let biomes = self.biomes.get(section_index).ok_or_else(|| {
                     WritingError::Message(format!("no upscaled biomes for section {section_index}"))
@@ -155,6 +162,7 @@ impl CChunkData<'_> {
         })?)?;
         write.write_slice(&sections_buf)?;
 
+        write.write_var_int(&VarInt(entity_count))?;
         write.write_slice(&entities_buf)?;
 
         light::write_chunk_light(chunk, self.has_skylight, loaded_chunks, &mut write, version)
@@ -164,23 +172,28 @@ impl CChunkData<'_> {
         &self,
         mut write: impl Write,
         version: JavaMinecraftVersion,
-    ) -> Result<Vec<TrialSpawnerUpdate>, WritingError> {
+    ) -> Result<(i32, Vec<TrialSpawnerUpdate>), WritingError> {
         let chunk = self.chunk;
         let mut trials = Vec::new();
+        let mut count = 0;
         {
             let block_entities = chunk
                 .pending_block_entities
                 .lock()
                 .map_err(|_| WritingError::Message("block_entities lock poisoned".into()))?;
-            write.write_var_int(&VarInt(block_entities.len() as i32))?;
             for (pos, nbt) in block_entities.iter() {
-                let id = nbt.get_string("id").map_or(0, |id_str| {
-                    let name = id_str.split(':').next_back().unwrap_or(id_str);
-                    pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
-                        .iter()
-                        .position(|&n| n == name)
-                        .unwrap_or(0)
-                });
+                let Some(&id) = nbt
+                    .get_string("id")
+                    .and_then(|id| id.rsplit(':').next())
+                    .and_then(|name| block_entity_type_ids().get(name))
+                else {
+                    continue;
+                };
+                if uses_empty_chunk_tag(id as u16) {
+                    continue;
+                }
+                count += 1;
+                let id = id as usize;
                 if matches!(
                     nbt.get_string("id"),
                     Some(
@@ -241,8 +254,44 @@ impl CChunkData<'_> {
                 write_entry(&mut write, version, pos, id, &client_nbt)?;
             }
         }
-        Ok(trials)
+        Ok((count, trials))
     }
+}
+
+// These renderers need only a type and a position. Derive both from the exact section
+// being sent, including templates without saved tags and either half of a double chest.
+fn write_render_entities(
+    mut write: impl Write,
+    version: JavaMinecraftVersion,
+    palette: &BlockPalette,
+    base_y: i32,
+) -> Result<i32, WritingError> {
+    let renders = |state: pumpkin_data::BlockStateId| {
+        uses_empty_chunk_tag(state.to_block().block_entity_type)
+    };
+    if !palette.contains_matching(renders) {
+        return Ok(0);
+    }
+    let empty = NbtCompound::new();
+    let mut count = 0;
+    for (index, state) in palette.iter().enumerate() {
+        if renders(state) {
+            let pos = BlockPos::new(
+                (index & 15) as i32,
+                base_y + (index >> 8) as i32,
+                ((index >> 4) & 15) as i32,
+            );
+            write_entry(
+                &mut write,
+                version,
+                &pos,
+                state.to_block().block_entity_type as usize,
+                &empty,
+            )?;
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 struct TrialSpawnerUpdate {
@@ -343,6 +392,42 @@ mod tests {
                 "Serialized buffer must not be empty for version {version:?}"
             );
         }
+    }
+
+    #[test]
+    fn chest_and_portal_render_without_saved_tags() -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::Block;
+        use pumpkin_data::block_properties::{ChestLikeProperties, ChestType};
+        let chunk = ChunkData::empty(-1, 2);
+        let section = &chunk.section;
+        let mut props = ChestLikeProperties::from_state_id(Block::CHEST.default_state.id);
+        props.r#type = ChestType::Left;
+        section.set_block_absolute_y(14, 64, 2, props.to_state_id(&Block::CHEST));
+        props.r#type = ChestType::Right;
+        section.set_block_absolute_y(15, 64, 2, props.to_state_id(&Block::CHEST));
+        section.set_block_absolute_y(0, 65, 1, Block::END_PORTAL.default_state.id);
+        section.set_block_absolute_y(1, 65, 1, Block::TRAPPED_CHEST.default_state.id);
+        section.set_block_absolute_y(2, 65, 1, Block::ENDER_CHEST.default_state.id);
+        section.set_block_absolute_y(3, 65, 1, Block::COPPER_CHEST.default_state.id);
+        let mut stale = NbtCompound::new();
+        stale.put_string("id", "minecraft:chest".into());
+        stale.put_string("Items", "private".into());
+        chunk
+            .pending_block_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(BlockPos::new(-1, 64, 34), stale);
+        let biomes = test_biomes(&chunk);
+        let mut buf = Vec::new();
+        CChunkData::new(&chunk, &biomes, true)
+            .write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_4_1)?;
+        let entries = [
+            6, 0xe2, 0, 64, 1, 10, 0, 0xf2, 0, 64, 1, 10, 0, 0x01, 0, 65, 14, 10, 0, 0x11, 0, 65,
+            2, 10, 0, 0x21, 0, 65, 3, 10, 0, 0x31, 0, 65, 1, 10, 0,
+        ];
+        assert!(buf.windows(entries.len()).any(|bytes| bytes == entries));
+        assert!(!buf.windows(7).any(|bytes| bytes == b"private"));
+        Ok(())
     }
 
     #[test]
