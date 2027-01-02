@@ -232,35 +232,7 @@ impl Context {
         node: impl Into<crate::command::node::detached::CommandDetachedNode>,
         permission: P,
     ) {
-        let permission = permission.into();
-
-        let full_permission_node = if permission.contains(':') {
-            permission
-        } else {
-            format!("{}:{permission}", self.metadata.name)
-        };
-
-        let mut node = node.into();
-        node.meta.source = Some(self.metadata.name.clone());
-        node.owned
-            .requirements
-            .0
-            .push(crate::command::node::Requirement(Arc::new(move |source| {
-                source.has_permission(&full_permission_node)
-            })));
-
-        self.server.command_dispatcher.rcu(|dispatcher| {
-            // Checked per attempt: an rcu that lost to the sweep sees the flag on retry
-            if self.is_sealed() {
-                return Arc::clone(dispatcher);
-            }
-            self.mark_commands();
-            let mut new_dispatcher = (**dispatcher).clone();
-            new_dispatcher.register(node.clone());
-            Arc::new(new_dispatcher)
-        });
-
-        self.reload_commands_for_everyone();
+        self.register_command_with_aliases(node, &[], permission);
     }
 
     /// Registers a new command with aliases to the server with a specified permission level.
@@ -280,6 +252,7 @@ impl Context {
 
         let mut node = node.into();
         node.meta.source = Some(self.metadata.name.clone());
+        crate::plugin::timings::instrument_command(&mut node, &self.metadata.name);
         node.owned
             .requirements
             .0

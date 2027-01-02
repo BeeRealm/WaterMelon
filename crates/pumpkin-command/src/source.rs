@@ -5,9 +5,7 @@ use pumpkin_util::text::TextComponent;
 use std::sync::Arc;
 
 use crate::argument_types::entity_anchor::EntityAnchor;
-use crate::context::CommandContext;
 use crate::errors::command_syntax_error::CommandSyntaxError;
-use crate::node::{Command, CommandExecutorResult};
 
 pub trait ReturnValueCallable: Send + Sync {
     /// Handles one command result.
@@ -73,15 +71,6 @@ impl ReturnValue {
 
 /// Abstract command source trait for command dispatch and execution.
 pub trait CommandSource: Clone + Send + Sync + 'static {
-    /// Runs a parsed executor, allowing the host to time just the callback.
-    fn execute_callback(
-        &self,
-        command: &Command<Self>,
-        context: &CommandContext<Self>,
-    ) -> CommandExecutorResult {
-        command.execute(context)
-    }
-
     /// Sends a feedback message to the command sender.
     fn send_message(&self, message: TextComponent);
 

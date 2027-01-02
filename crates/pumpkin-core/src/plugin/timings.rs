@@ -2,7 +2,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError},
+    sync::{
+        Arc, LazyLock, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -10,30 +13,45 @@ use arc_swap::ArcSwap;
 
 use super::PluginManager;
 use crate::command::context::CommandContext;
-use crate::command::node::attached::AttachedNode;
+use crate::command::node::{
+    Command,
+    detached::{CommandDetachedNode, DetachedNode},
+};
 
-// An alias with arguments starts a child context rooted at the primary command.
-// A bare alias executes on the redirecting node itself.
-pub(crate) fn plugin_command<'a>(context: &'a CommandContext<'_>) -> Option<(&'a str, &'a str)> {
-    let tree = context.tree;
-    let node = match &tree[context.root] {
-        AttachedNode::Command(root) => root,
-        _ => {
-            let first = &tree[context.nodes.first()?.node];
-            let AttachedNode::Command(command) = first else {
-                return None;
-            };
-            if command.meta.source.is_some() {
-                command
-            } else {
-                let AttachedNode::Command(target) = &tree[tree.resolve(first.redirect()?)?] else {
-                    return None;
-                };
-                target
-            }
+// The dispatcher can merge subcommands from different plugins under one root.
+// Attach ownership to the executor before the merge and before aliases clone it.
+pub(super) fn instrument_command(root: &mut CommandDetachedNode, owner: &str) {
+    let owner: Arc<str> = owner.into();
+    let name: Arc<str> = root.meta.literal.to_ascii_lowercase().into();
+    let wrap = |slot: &mut Option<Command>| {
+        if let Some(command) = slot.take() {
+            let owner = Arc::clone(&owner);
+            let name = Arc::clone(&name);
+            *slot = Some(Arc::new(move |context: &CommandContext| {
+                let timer = context
+                    .source
+                    .server
+                    .as_ref()
+                    .and_then(|s| s.plugin_manager.callback_timer());
+                let result = command.execute(context);
+                if let Some(timer) = timer {
+                    timer.finish(&owner, CallbackKind::Command, &name);
+                }
+                result
+            }));
         }
     };
-    Some((node.meta.source.as_deref()?, node.meta.literal.as_ref()))
+    wrap(&mut root.owned.command);
+    let mut pending: Vec<_> = root.children.values_mut().collect();
+    while let Some(node) = pending.pop() {
+        let (owned, children) = match node {
+            DetachedNode::Command(n) => (&mut n.owned, &mut n.children),
+            DetachedNode::Literal(n) => (&mut n.owned, &mut n.children),
+            DetachedNode::Argument(n) => (&mut n.owned, &mut n.children),
+        };
+        wrap(&mut owned.command);
+        pending.extend(children.values_mut());
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -56,12 +74,13 @@ pub type Breakdown = HashMap<CallbackKind, HashMap<String, CallbackTime>>;
 
 pub(crate) struct Capture {
     deadline: Instant,
+    stopped: AtomicBool,
     plugins: HashMap<String, Mutex<Breakdown>>,
 }
 
 // Native libraries each link pumpkin-core. Keep the registry and all ArcSwap operations
 // in the host, including reads from callbacks dispatched by a native library.
-pub(crate) trait Registry: Sync {
+trait Sessions: Sync {
     fn current(&self, id: u64) -> Option<Arc<Capture>>;
     fn claim(&self, id: u64, capture: &Arc<Capture>) -> bool;
     fn remove(&self, id: u64);
@@ -69,7 +88,7 @@ pub(crate) trait Registry: Sync {
 
 type Captures = HashMap<u64, Arc<Capture>>;
 
-impl Registry for ArcSwap<Captures> {
+impl Sessions for ArcSwap<Captures> {
     fn current(&self, id: u64) -> Option<Arc<Capture>> {
         self.load().get(&id).cloned()
     }
@@ -92,12 +111,23 @@ impl Registry for ArcSwap<Captures> {
     }
 }
 
-#[unsafe(no_mangle)]
-pub(crate) static PUMPKIN_CALLBACK_TIMINGS_V1: OnceLock<&'static dyn Registry> = OnceLock::new();
+pub(crate) struct Registry {
+    pub(super) next_manager: AtomicU64,
+    active: AtomicU64,
+    sessions: &'static dyn Sessions,
+}
 
-pub(crate) fn registry() -> &'static dyn Registry {
-    static HOST: LazyLock<ArcSwap<Captures>> = LazyLock::new(ArcSwap::default);
-    *PUMPKIN_CALLBACK_TIMINGS_V1.get_or_init(|| &*HOST)
+#[unsafe(no_mangle)]
+pub(crate) static PUMPKIN_CALLBACK_TIMINGS_V2: OnceLock<&'static Registry> = OnceLock::new();
+
+pub(crate) fn registry() -> &'static Registry {
+    static SESSIONS: LazyLock<ArcSwap<Captures>> = LazyLock::new(ArcSwap::default);
+    static HOST: LazyLock<Registry> = LazyLock::new(|| Registry {
+        next_manager: AtomicU64::new(0),
+        active: AtomicU64::new(0),
+        sessions: &*SESSIONS,
+    });
+    PUMPKIN_CALLBACK_TIMINGS_V2.get_or_init(|| &*HOST)
 }
 
 /// Dropping the recording detaches it. In-flight callbacks keep their original capture.
@@ -108,11 +138,21 @@ pub struct Recording {
 
 impl Drop for Recording {
     fn drop(&mut self) {
-        registry().remove(self.manager);
+        let registry = registry();
+        registry.sessions.remove(self.manager);
+        registry.active.fetch_sub(1, Ordering::Release);
     }
 }
 
 impl Recording {
+    /// Freeze all plugin counters together before copying any one of them.
+    #[must_use]
+    pub fn finish(self) -> (Instant, HashMap<String, Breakdown>) {
+        self.capture.stopped.store(true, Ordering::Release);
+        let end = Instant::now().min(self.capture.deadline);
+        (end, self.snapshot())
+    }
+
     #[must_use]
     pub fn snapshot(&self) -> HashMap<String, Breakdown> {
         self.capture
@@ -133,14 +173,22 @@ impl PluginManager {
     /// older native host that did not connect the timing registry.
     #[must_use]
     pub fn record_callbacks(&self, deadline: Instant) -> Option<Recording> {
-        let registry = PUMPKIN_CALLBACK_TIMINGS_V1.get()?;
+        let registry = PUMPKIN_CALLBACK_TIMINGS_V2.get()?;
         let plugins = self
             .active_plugins()
             .into_iter()
             .map(|plugin| (plugin.name, Mutex::default()))
             .collect();
-        let capture = Arc::new(Capture { deadline, plugins });
-        registry.claim(self.id, &capture).then(|| Recording {
+        let capture = Arc::new(Capture {
+            deadline,
+            stopped: AtomicBool::new(false),
+            plugins,
+        });
+        if !registry.sessions.claim(self.id, &capture) {
+            return None;
+        }
+        registry.active.fetch_add(1, Ordering::Release);
+        Some(Recording {
             manager: self.id,
             capture,
         })
@@ -148,7 +196,11 @@ impl PluginManager {
 
     #[must_use]
     pub fn callback_timer(&self) -> Option<CallbackTimer> {
-        let capture = PUMPKIN_CALLBACK_TIMINGS_V1.get()?.current(self.id)?;
+        let registry = PUMPKIN_CALLBACK_TIMINGS_V2.get()?;
+        if registry.active.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let capture = registry.sessions.current(self.id)?;
         let start = Instant::now();
         (start < capture.deadline).then_some(CallbackTimer { capture, start })
     }
@@ -171,6 +223,9 @@ impl CallbackTimer {
         };
         let elapsed = end.duration_since(self.start);
         let mut times = times.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.capture.stopped.load(Ordering::Acquire) {
+            return;
+        }
         let group = times.entry(kind).or_default();
         let time = if let Some(time) = group.get_mut(name) {
             time

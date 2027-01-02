@@ -53,9 +53,6 @@ tokio::task_local! {
 /// A plugin and the manager that owns it, since managers can hold same-named plugins.
 type PluginKey = (u64, String);
 
-/// Gives every manager its own id.
-static NEXT_MANAGER_ID: AtomicU64 = AtomicU64::new(0);
-
 /// (waiting plugin, awaited plugin) for every `on_load` waiting on an initialization.
 /// Shared by all managers, a cycle can run through more than one.
 static INIT_WAITS: SyncMutex<Vec<(PluginKey, PluginKey)>> = SyncMutex::new(Vec::new());
@@ -637,7 +634,6 @@ impl PluginManager {
     /// Create a new plugin manager with the given extra loaders and the native fallback loader
     #[must_use]
     pub fn new(extra_loaders: Vec<Arc<dyn PluginLoader>>) -> Self {
-        timings::registry();
         // Place extra loaders (such as `WasmPluginLoader` and `NativeWitPluginLoader`) ahead of
         // the legacy Rust-ABI `NativePluginLoader`, which matches any OS shared library extension.
         let loaders = extra_loaders
@@ -665,7 +661,9 @@ impl PluginManager {
             hot_reload_task: RwLock::new(None),
             hot_reload_enabled: AtomicBool::new(false),
             main_thread_id: std::thread::current().id(),
-            id: NEXT_MANAGER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            id: timings::registry()
+                .next_manager
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
 

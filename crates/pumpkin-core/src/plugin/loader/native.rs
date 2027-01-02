@@ -49,10 +49,12 @@ impl PluginLoader for NativePluginLoader {
                     (**slot).get_or_init(crate::entity::entity_ids);
                 }
                 // The optional timing slot points to the host's process-lifetime registry.
-                if let Ok(slot) = library.get::<*const OnceLock<&'static dyn timings::Registry>>(
-                    b"PUMPKIN_CALLBACK_TIMINGS_V1",
+                if let Ok(slot) = library.get::<*const OnceLock<&'static timings::Registry>>(
+                    b"PUMPKIN_CALLBACK_TIMINGS_V2",
                 ) {
                     (**slot).get_or_init(timings::registry);
+                } else {
+                    tracing::warn!(plugin = %path.display(), "Native plugin lacks timing support; command and nested callback measurements may be incomplete");
                 }
             }
 
