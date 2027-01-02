@@ -1683,6 +1683,13 @@ impl TrackedEntity {
         use std::collections::hash_map::Entry;
 
         let _transition = self.lock_pairing_transitions();
+        // Serialize this check with hide_player's removal. A concurrent chunk or
+        // range update must not re-pair a player after the despawn was queued.
+        if let Some(subject) = self.entity.get_player()
+            && !player.can_see_player(&subject.gameprofile.id)
+        {
+            return None;
+        }
         let mut viewers = self.seen_by.write().unwrap_or_else(PoisonError::into_inner);
         if self.retired.load(Relaxed) || self.entity.get_entity().is_removed() {
             return None;

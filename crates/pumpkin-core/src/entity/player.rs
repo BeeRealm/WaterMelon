@@ -5556,18 +5556,38 @@ impl Player {
         self.respawn_location.load()
     }
 
+    /// Hide another player's entity from this viewer without changing the player list.
     pub fn hide_player(&self, other_id: uuid::Uuid) {
-        self.hidden_players
+        let changed = self.hidden_players
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(other_id);
+        if changed {
+            let world = self.world();
+            if let Some(subject) = world.get_player_by_uuid(other_id)
+                && let Some(tracked) = world.entity_tracker.get_tracked_entity(subject.entity_id())
+            {
+                tracked.remove_player(self);
+            }
+        }
     }
 
+    /// Resume normal tracking, including range, game mode and chunk readiness checks.
     pub fn show_player(&self, other_id: uuid::Uuid) {
-        self.hidden_players
+        let changed = self.hidden_players
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&other_id);
+        if changed {
+            let world = self.world();
+            if let Some(viewer) = world.get_player_by_uuid(self.gameprofile.id)
+                && std::ptr::eq(viewer.as_ref(), self)
+                && let Some(subject) = world.get_player_by_uuid(other_id)
+                && let Some(tracked) = world.entity_tracker.get_tracked_entity(subject.entity_id())
+            {
+                tracked.update_player(&viewer, &world);
+            }
+        }
     }
 
     pub fn can_see(&self, other_id: &uuid::Uuid) -> bool {
