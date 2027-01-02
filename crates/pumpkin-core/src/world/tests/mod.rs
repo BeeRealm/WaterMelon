@@ -313,6 +313,148 @@ async fn interrupted_join_transfer_releases_both_worlds_during_a_save()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn viewer_visibility_orders_profile_and_spawn_and_filters_refreshes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::World;
+    use crate::entity::{Entity, EntityBase, ai::test_support, item::ItemEntity};
+    use pumpkin_data::{
+        dimension::Dimension, entity::EntityType, item::Item, item_stack::ItemStack,
+        packet::CURRENT_MC_VERSION,
+    };
+    use pumpkin_protocol::{
+        MultiVersionJavaPacket,
+        java::{
+            client::play::{
+                CKeepAlive, CPlayerInfoUpdate, CRemoveEntities, CRemovePlayerInfo, CSpawnEntity,
+            },
+            packet_decoder::TCPNetworkDecoder,
+        },
+    };
+    use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
+
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (viewer, peer) = test_support::java_sound_recipient(&server, &world, "Viewer")?;
+    let (other, other_peer) = test_support::java_sound_recipient(&server, &world, "Other")?;
+    let (ghost, _peer) = test_support::java_sound_recipient(&server, &world, "Ghost")?;
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let mut other_decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(other_peer));
+    let client = viewer.client.java().ok_or("missing client")?;
+    let other_client = other.client.java().ok_or("missing observer")?;
+    let id = ghost.gameprofile.id;
+    let chunk = ghost.get_entity().chunk_pos.load();
+    for p in [&viewer, &other] {
+        p.watched_section.store(Cylindrical::new(
+            chunk,
+            std::num::NonZeroU8::new(8).ok_or("distance")?,
+        ));
+        p.chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mark_sent_out_of_band(chunk);
+    }
+    world.broadcast_new_player(&ghost, None);
+    world.add_arriving_player(&ghost);
+    let tracked = world
+        .entity_tracker
+        .get_tracked_entity(ghost.entity_id())
+        .ok_or("tracker")?;
+    assert!(tracked.is_seen_by(&viewer.gameprofile.id));
+    viewer.hide_player(viewer.gameprofile.id);
+    assert!(viewer.can_see_player(&viewer.gameprofile.id));
+    viewer.hide_player(id);
+    viewer.hide_entity(id);
+    tracked.add_pairing(&viewer);
+    assert!(!tracked.is_seen_by(&viewer.gameprofile.id));
+    assert!(tracked.is_seen_by(&other.gameprofile.id));
+    assert!(client.try_send_packet(&CKeepAlive::new(1)));
+    let version = CURRENT_MC_VERSION;
+    let packets = test_support::read_java_packets_through_marker(&mut decoder, version, 1).await?;
+    let remove = CRemoveEntities::to_id(version);
+    let unlist = CRemovePlayerInfo::to_id(version);
+    let removals: Vec<_> = packets
+        .iter()
+        .filter(|p| p.id == remove || p.id == unlist)
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(removals, [remove, unlist]);
+    let mut payload = packets
+        .iter()
+        .find(|p| p.id == unlist)
+        .ok_or("TAB removal")?
+        .payload
+        .as_ref();
+    assert_eq!(payload.get_var_int()?.0, 1);
+    assert_eq!(payload.get_uuid()?, id);
+
+    world.broadcast_new_player(&ghost, None);
+    World::sync_tab_pair(&server, &viewer, &ghost, true);
+    World::enqueue_java_player_list_snapshot(&server, client, std::slice::from_ref(&ghost), true);
+    ghost.set_tab_list_latency(42);
+    ghost.set_tab_list_listed(true);
+    ghost.living_entity.swing_hand();
+    ghost.get_entity().send_velocity_to_watchers();
+    world
+        .entity_tracker
+        .repair_respawned_player(&viewer, &world);
+    assert!(client.try_send_packet(&CKeepAlive::new(2)));
+    assert!(
+        test_support::read_java_packets_through_marker(&mut decoder, version, 2)
+            .await?
+            .is_empty()
+    );
+    assert!(other_client.try_send_packet(&CKeepAlive::new(3)));
+    let unaffected =
+        test_support::read_java_packets_through_marker(&mut other_decoder, version, 3).await?;
+    let info = CPlayerInfoUpdate::to_id(version);
+    assert!(unaffected.iter().filter(|p| p.id == info).count() >= 3);
+    assert!(!unaffected.iter().any(|p| p.id == unlist || p.id == remove));
+
+    viewer.show_entity(id);
+    viewer.show_player(id);
+    assert!(client.try_send_packet(&CKeepAlive::new(4)));
+    let packets = test_support::read_java_packets_through_marker(&mut decoder, version, 4).await?;
+    let spawn = CSpawnEntity::to_id(version);
+    assert_eq!(
+        packets
+            .iter()
+            .filter(|p| p.id == info || p.id == spawn)
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
+        [info, spawn]
+    );
+
+    let item = Arc::new(ItemEntity::new(
+        Entity::new(world.clone(), viewer.position(), &EntityType::ITEM),
+        ItemStack::new(1, &Item::COD),
+    ));
+    let item_id = item.get_entity().entity_uuid;
+    viewer.hide_entity(item_id);
+    assert!(world.spawn_entity(item.clone()));
+    let tracker = world
+        .entity_tracker
+        .get_tracked_entity(item.get_entity().entity_id)
+        .ok_or("item tracker")?;
+    assert!(!tracker.is_seen_by(&viewer.gameprofile.id));
+    assert!(tracker.is_seen_by(&other.gameprofile.id));
+    viewer.show_entity(item_id);
+    assert!(tracker.is_seen_by(&viewer.gameprofile.id));
+    viewer.hide_entity(item_id);
+    assert!(!tracker.is_seen_by(&viewer.gameprofile.id));
+    assert!(client.try_send_packet(&CKeepAlive::new(5)));
+    let packets = test_support::read_java_packets_through_marker(&mut decoder, version, 5).await?;
+    assert_eq!(
+        packets
+            .iter()
+            .filter(|p| [info, spawn, remove, unlist].contains(&p.id))
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
+        [spawn, remove]
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn java_login_skips_a_departed_player_from_its_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::World;
@@ -453,9 +595,10 @@ async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
         assert!(server.admit_player(&world, &player));
         players.push((client, player));
     }
-    let [(_, departing), (client, _)] = players.as_slice() else {
+    let [(_, departing), (client, viewer)] = players.as_slice() else {
         return Err("expected two Bedrock players".into());
     };
+    client.set_player(viewer.clone());
     server.initialize_scoreboard(departing);
 
     let id = departing.gameprofile.id;
@@ -481,6 +624,17 @@ async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
         [CPlayerList::ACTION_ADD]
     );
 
+    viewer.hide_player(id);
+    World::enqueue_bedrock_player_list_entry(&server, client, departing, &snapshot);
+    assert_eq!(
+        list_actions(test_packets(client).await),
+        [CPlayerList::ACTION_REMOVE]
+    );
+    viewer.show_player(id);
+    assert_eq!(
+        list_actions(test_packets(client).await),
+        [CPlayerList::ACTION_ADD]
+    );
     departing.set_tab_list_listed(false);
     World::enqueue_bedrock_player_list_entry(&server, client, departing, &snapshot);
     let hidden = departing.bedrock_tab_list_update();

@@ -1137,6 +1137,9 @@ impl TrackedEntity {
 
     fn send_pairing_passengers(&self, viewer: &Arc<TrackingViewer>, vehicle: &Entity) {
         use pumpkin_protocol::bedrock::client::CSetActorLink;
+        if !viewer.player.can_see_entity(&vehicle.entity_uuid) {
+            return;
+        }
         let rider_side = vehicle.entity_id != self.entity_id;
         match viewer.player.client.as_ref() {
             ClientPlatform::Java(client) => {
@@ -1149,6 +1152,7 @@ impl TrackedEntity {
                 };
                 let ids: Vec<_> = passengers
                     .iter()
+                    .filter(|p| viewer.player.can_see_entity(&p.get_entity().entity_uuid))
                     .map(|p| VarInt(p.get_entity().entity_id))
                     .collect();
                 if !ids.is_empty()
@@ -1160,7 +1164,7 @@ impl TrackedEntity {
                 }
             }
             ClientPlatform::Bedrock(client) => {
-                for link in vehicle.bedrock_actor_links() {
+                for link in vehicle.bedrock_actor_links_for(Some(&viewer.player)) {
                     let rider = link.rider_unique_id.0;
                     if rider_side && rider != i64::from(self.entity_id) {
                         continue;
@@ -1646,7 +1650,18 @@ impl TrackedEntity {
 
     /// Vanilla `TrackedEntity.removePlayer`: despawn on the client, only if it was paired.
     pub fn remove_player(&self, player: &Player) {
+        self.unpair(player, false);
+    }
+
+    pub(crate) fn remove_hidden_viewer(&self, player: &Player) {
+        self.unpair(player, true);
+    }
+
+    fn unpair(&self, player: &Player, only_hidden: bool) {
         let transition = self.lock_pairing_transitions();
+        if only_hidden && player.can_see_entity(&self.entity.get_entity().entity_uuid) {
+            return;
+        }
         if self.remove_viewer(player, false) && self.begin_removal(player, &OnceCell::new()) {
             drop(transition);
             self.finish_bedrock_removal(player, &self.entity.get_entity().world.load());
@@ -1683,11 +1698,8 @@ impl TrackedEntity {
         use std::collections::hash_map::Entry;
 
         let _transition = self.lock_pairing_transitions();
-        // Serialize this check with hide_player's removal. A concurrent chunk or
-        // range update must not re-pair a player after the despawn was queued.
-        if let Some(subject) = self.entity.get_player()
-            && !player.can_see_player(&subject.gameprofile.id)
-        {
+        // Check under the same lock as removal, including direct and respawn pairings.
+        if !player.can_see_entity(&self.entity.get_entity().entity_uuid) {
             return None;
         }
         let mut viewers = self.seen_by.write().unwrap_or_else(PoisonError::into_inner);

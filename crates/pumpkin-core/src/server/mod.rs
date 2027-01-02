@@ -1765,7 +1765,7 @@ impl Server {
     }
 
     pub(crate) fn broadcast_player_info(&self, packet: &CPlayerInfoUpdate<'_>) {
-        World::broadcast_java_players(packet, self.player_list().iter());
+        World::broadcast_visible_profiles(packet, self.player_list().iter());
     }
 
     /// Collects the current world audience policy from native plugins.

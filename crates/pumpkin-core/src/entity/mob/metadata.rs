@@ -467,7 +467,7 @@ impl MobMetadata {
             entity
                 .world
                 .load()
-                .broadcast_to_chunk(entity.chunk_pos.load(), &meta_packet);
+                .send_to_tracking_players(entity, &meta_packet);
         }
     }
 }

@@ -154,6 +154,8 @@ impl World {
     ) {
         if let Some(tracked) = self.entity_tracker.get_tracked_entity(entity.entity_id) {
             tracked.send_to_tracking_players_and_self(packet, self);
+        } else if let Some(player) = self.get_player_by_id(entity.entity_id) {
+            player.try_send_client_packet(packet);
         }
     }
 

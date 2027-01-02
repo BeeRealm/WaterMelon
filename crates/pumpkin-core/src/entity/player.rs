@@ -857,6 +857,7 @@ pub struct Player {
     pub custom_scoreboard: std::sync::Mutex<Option<CustomScoreboard>>,
     pub compass_target: AtomicCell<Option<pumpkin_util::math::position::BlockPos>>,
     pub respawn_location: AtomicCell<Option<pumpkin_util::math::position::BlockPos>>,
+    /// Viewer-local entity UUIDs, including player profiles. Kept under its original API name.
     pub hidden_players: Mutex<std::collections::HashSet<uuid::Uuid>>,
     pub advancements: Arc<Mutex<PlayerAdvancement>>,
     pending_kills: tokio::sync::RwLock<PendingKills>,
@@ -1496,9 +1497,9 @@ impl Player {
             use crate::plugin::world_audience::WorldAudienceChannels;
 
             let recipients = server.world_audience_recipients(&world, WorldAudienceChannels::TAB);
-            World::broadcast_java_players(&packet, recipients.iter());
+            World::broadcast_visible_profiles(&packet, recipients.iter());
         } else {
-            world.broadcast_packet_all(&packet);
+            World::broadcast_visible_profiles(&packet, world.players.load().iter());
         }
     }
 
@@ -1599,6 +1600,13 @@ impl Player {
     /// Bedrock remote-player spawn -> the `PlayerList` entry must precede `AddPlayer`.
     #[must_use]
     pub fn bedrock_spawn_packets(&self) -> (CPlayerList, CAddPlayer) {
+        self.bedrock_spawn_packets_for(None)
+    }
+
+    pub(crate) fn bedrock_spawn_packets_for(
+        &self,
+        viewer: Option<&Player>,
+    ) -> (CPlayerList, CAddPlayer) {
         let entity = self.get_entity();
         let entity_id = i64::from(self.entity_id());
         let profile = &self.gameprofile;
@@ -1634,7 +1642,7 @@ impl Player {
                     walk_speed: 0.1,
                 }],
             },
-            actor_links: entity.bedrock_actor_links(),
+            actor_links: entity.bedrock_actor_links_for(viewer),
             passenger_of_block: None,
             device_id: String::new(),
             build_platform: BuildPlatform::Unknown,
@@ -2214,7 +2222,11 @@ impl Player {
                 swing_source: None,
                 hand: 0,
             };
-            world.broadcast_editioned(&je_packet, &be_packet);
+            world.send_to_tracking_players_and_self_editioned(
+                victim_entity,
+                &je_packet,
+                &be_packet,
+            );
         }
 
         self.living_entity.set_last_hurt_mob(victim.as_ref());
@@ -2231,7 +2243,11 @@ impl Player {
                 swing_source: None,
                 hand: 0,
             };
-            world.broadcast_editioned(&je_packet, &be_packet);
+            world.send_to_tracking_players_and_self_editioned(
+                victim_entity,
+                &je_packet,
+                &be_packet,
+            );
         }
 
         // handle_knockback halves the strength, including the sprint bonus.
@@ -3076,9 +3092,8 @@ impl Player {
         // Keep the position when a bed-leave handler moved the player.
         let moved_by_handler = self.position() != position_before_event;
 
-        let chunk_pos = self.living_entity.entity.chunk_pos.load();
-        world.broadcast_to_chunk(
-            chunk_pos,
+        world.send_to_tracking_players_and_self(
+            self.get_entity(),
             &CEntityAnimation::new(self.entity_id().into(), Animation::LeaveBed),
         );
 
@@ -5561,39 +5576,129 @@ impl Player {
         self.respawn_location.load()
     }
 
-    /// Hide another player's entity from this viewer without changing the player list.
+    /// Hide a player and their TAB profile from this viewer only.
     pub fn hide_player(&self, other_id: uuid::Uuid) {
-        let changed = self
-            .hidden_players
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(other_id);
-        if changed {
-            let world = self.world();
-            if let Some(subject) = world.get_player_by_uuid(other_id)
-                && let Some(tracked) = world.entity_tracker.get_tracked_entity(subject.entity_id())
-            {
-                tracked.remove_player(self);
-            }
-        }
+        self.hide_entity(other_id);
     }
 
-    /// Resume normal tracking, including range, game mode and chunk readiness checks.
+    /// Restore normal TAB membership and tracking for this viewer.
     pub fn show_player(&self, other_id: uuid::Uuid) {
-        let changed = self
-            .hidden_players
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&other_id);
-        if changed {
-            let world = self.world();
-            if let Some(viewer) = world.get_player_by_uuid(self.gameprofile.id)
-                && std::ptr::eq(viewer.as_ref(), self)
-                && let Some(subject) = world.get_player_by_uuid(other_id)
-                && let Some(tracked) = world.entity_tracker.get_tracked_entity(subject.entity_id())
-            {
-                tracked.update_player(&viewer, &world);
+        self.show_entity(other_id);
+    }
+
+    /// Hides persist across chunk reloads and world transfers until explicitly shown.
+    pub fn hide_entity(&self, id: Uuid) {
+        self.set_entity_visible(id, false);
+    }
+
+    pub fn show_entity(&self, id: Uuid) {
+        self.set_entity_visible(id, true);
+    }
+
+    fn set_entity_visible(&self, id: Uuid, visible: bool) {
+        use crate::plugin::player::{PlayerHideEntityEvent, PlayerShowEntityEvent};
+        use crate::plugin::world_audience::WorldAudienceChannels;
+
+        if id == self.gameprofile.id || self.can_see(&id) == visible {
+            return;
+        }
+        let world = self.world();
+        let server = world.server.upgrade();
+        let viewer = world
+            .get_player_by_uuid(self.gameprofile.id)
+            .filter(|p| std::ptr::eq(p.as_ref(), self));
+        // Pending transfers may establish a hide before either player enters the arena.
+        let subject = world
+            .get_player_by_uuid(id)
+            .or_else(|| server.as_ref()?.get_player_by_uuid(id));
+        let entity = subject
+            .as_ref()
+            .map(|p| p.clone() as Arc<dyn EntityBase>)
+            .or_else(|| world.get_entity_by_uuid(id));
+        if let (Some(server), Some(viewer), Some(entity)) = (&server, &viewer, &entity) {
+            let entity_id = entity.get_entity().entity_id;
+            let cancelled = if visible {
+                server
+                    .plugin_manager
+                    .fire_blocking(
+                        server,
+                        PlayerShowEntityEvent {
+                            player: viewer.clone(),
+                            entity_id,
+                            cancelled: false,
+                        },
+                    )
+                    .cancelled
+            } else {
+                server
+                    .plugin_manager
+                    .fire_blocking(
+                        server,
+                        PlayerHideEntityEvent {
+                            player: viewer.clone(),
+                            entity_id,
+                            cancelled: false,
+                        },
+                    )
+                    .cancelled
+            };
+            if cancelled {
+                return;
             }
+        }
+        let shares_tab = visible
+            && subject.as_ref().is_some_and(|p| {
+                let other = p.world().uuid;
+                other == world.uuid
+                    || server.as_ref().is_some_and(|s| {
+                        s.world_audience()
+                            .shares(world.uuid, other, WorldAudienceChannels::TAB)
+                    })
+            });
+        // A Java spawn is ignored if it arrives before its profile. Serialize the
+        // reveal with insert_viewer, including when a chunk finishes concurrently.
+        let transition = entity
+            .as_ref()
+            .filter(|_| self.client.java().is_some())
+            .map(|e| {
+                e.get_entity()
+                    .tracking_pairing_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+        {
+            let mut hidden = self
+                .hidden_players
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = if visible {
+                hidden.remove(&id)
+            } else {
+                hidden.insert(id)
+            };
+            if !changed {
+                return;
+            }
+        }
+        if shares_tab && let (Some(server), Some(subject)) = (&server, &subject) {
+            World::sync_tab_pair(server, self, subject, true);
+        }
+        drop(transition);
+        if let Some(entity) = entity {
+            let entity_id = entity.get_entity().entity_id;
+            if !visible && self.camera_target_id.load() == Some(entity_id) {
+                self.reset_camera();
+            }
+            if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity_id) {
+                if !visible {
+                    tracked.remove_hidden_viewer(self);
+                } else if let Some(viewer) = viewer {
+                    tracked.update_player(&viewer, &world);
+                }
+            }
+        }
+        if !visible && let Some(subject) = subject {
+            World::remove_hidden_profile(self, &subject);
         }
     }
 
@@ -5607,6 +5712,10 @@ impl Player {
 
     pub fn can_see_player(&self, other_id: &uuid::Uuid) -> bool {
         self.can_see(other_id)
+    }
+
+    pub fn can_see_entity(&self, id: &Uuid) -> bool {
+        self.can_see(id)
     }
 
     // --- Experience & Leveling API ---
@@ -6577,6 +6686,9 @@ impl Player {
     }
 
     pub fn can_interact_with_entity(&self, target: &dyn EntityBase, additional_range: f64) -> bool {
+        if !self.can_see_entity(&target.get_entity().entity_uuid) {
+            return false;
+        }
         let d = self.entity_interaction_range() + additional_range;
         target
             .get_entity()
@@ -9381,9 +9493,13 @@ impl Player {
         };
 
         if all {
-            world.broadcast_editioned(&je_packet, &be_packet);
+            world.send_to_tracking_players_and_self_editioned(
+                self.get_entity(),
+                &je_packet,
+                &be_packet,
+            );
         } else {
-            world.broadcast_packet_except_editioned(&[self.gameprofile.id], &je_packet, &be_packet);
+            world.send_to_tracking_players_editioned(self.get_entity(), &je_packet, &be_packet);
         }
     }
 
@@ -9887,22 +10003,7 @@ impl EntityBase for Player {
                 world.place_portal_ticket(BlockPos::floored_v(position));
             }
             let entity = self.get_entity();
-            let position = entity.pos.load();
-            let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
-            let chunk_pos = entity.chunk_pos.load();
-            entity.world.load().broadcast_to_chunk_except(
-                chunk_pos,
-                &[self.living_entity.entity.entity_uuid],
-                &CEntityPositionSync::new(
-                    self.living_entity.entity.entity_id.into(),
-                    position,
-                    Vector3::new(0.0, 0.0, 0.0),
-                    yaw,
-                    pitch,
-                    entity.head_yaw.load(),
-                    entity.on_ground.load(Ordering::SeqCst),
-                ),
-            );
+            self.sync_position_to_trackers();
             Some(entity.pos.load())
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             // No task on a closed connection, so the player stays where it is.
@@ -9940,7 +10041,8 @@ impl EntityBase for Player {
         client: &crate::net::bedrock::BedrockClient,
         send: &mut dyn FnMut(bytes::Bytes),
     ) {
-        let (player_list, add_player) = self.bedrock_spawn_packets();
+        let viewer = client.player.load_full();
+        let (player_list, add_player) = self.bedrock_spawn_packets_for(viewer.as_ref().as_deref());
         let main_hand = pumpkin_protocol::bedrock::client::CMobEquipment {
             target_runtime_id: (self.entity_id() as u64).into(),
             item: (&self.inventory.held_item()).into(),

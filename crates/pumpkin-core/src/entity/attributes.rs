@@ -336,7 +336,7 @@ pub fn send_attribute_updates_for_living(
         (false, false) => {}
         (true, false) => {
             let je_packet = JePacket::new(living.entity.entity_id.into(), je_properties);
-            world.broadcast_packet_all(&je_packet);
+            world.send_to_tracking_players_and_self(&living.entity, &je_packet);
         }
         (false, true) => {
             let runtime_id = living.entity.entity_id as u64;
@@ -345,7 +345,12 @@ pub fn send_attribute_updates_for_living(
                 attribute_list: be_attributes,
                 tick: VarULong(0),
             };
-            world.broadcast_bedrock_all(&be_packet);
+            world.send_to_tracking_players_bedrock(&living.entity, &be_packet);
+            if let Some(player) = world.get_player_by_id(living.entity.entity_id)
+                && let Some(client) = player.client.bedrock()
+            {
+                client.try_enqueue_client_packet(&be_packet);
+            }
         }
         (true, true) => {
             let je_packet = JePacket::new(living.entity.entity_id.into(), je_properties);
@@ -355,7 +360,11 @@ pub fn send_attribute_updates_for_living(
                 attribute_list: be_attributes,
                 tick: VarULong(0),
             };
-            world.broadcast_editioned(&je_packet, &be_packet);
+            world.send_to_tracking_players_and_self_editioned(
+                &living.entity,
+                &je_packet,
+                &be_packet,
+            );
         }
     }
 }

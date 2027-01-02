@@ -27,7 +27,9 @@ impl JavaClient {
         }
 
         let mut compound = NbtCompound::new();
-        if let Some(entity) = player.world().get_entity_by_id(packet.entity_id.0) {
+        if let Some(entity) = player.world().get_entity_by_id(packet.entity_id.0)
+            && player.can_see_entity(&entity.get_entity().entity_uuid)
+        {
             entity.write_nbt(&mut compound);
         }
 
