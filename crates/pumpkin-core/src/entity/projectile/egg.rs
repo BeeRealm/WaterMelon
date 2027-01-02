@@ -104,20 +104,8 @@ impl EntityBase for EggEntity {
         let hit_pos = hit.hit_pos();
         let normal = hit.normal();
 
-        if let Some(server) = world.server.upgrade() {
-            let hit_entity = match &hit {
-                crate::entity::projectile::ProjectileHit::Block { .. } => None,
-                crate::entity::projectile::ProjectileHit::Entity { entity, .. } => {
-                    Some(entity.get_entity().entity_id)
-                }
-            };
-            let hit_event =
-                crate::plugin::api::events::entity::projectile_hit::ProjectileHitEvent::new(
-                    self_entity.entity_id,
-                    hit_pos,
-                    hit_entity,
-                );
-            server.plugin_manager.fire_blocking(&server, hit_event);
+        if hit.fire_hit_event(self_entity) && crate::entity::knockback::active().legacy_combat {
+            return;
         }
 
         if let crate::entity::projectile::ProjectileHit::Entity { ref entity, .. } = hit {

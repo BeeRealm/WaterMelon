@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 
 use crate::block::entities::piston::PistonBlockEntity;
 use pumpkin_data::BlockDirection;
+use pumpkin_data::entity::EntityPose;
 use pumpkin_data::translation;
 use pumpkin_protocol::bedrock::client::CMovePlayer;
 use pumpkin_protocol::java::client::play::{
@@ -11,6 +12,7 @@ use pumpkin_protocol::java::client::play::{
 };
 use pumpkin_protocol::java::server::play::SPlayerInput;
 use pumpkin_util::GameMode;
+use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::{vector3::Vector3, wrap_degrees};
 use pumpkin_util::text::TextComponent;
 
@@ -182,6 +184,32 @@ impl Player {
         }
     }
 
+    fn enters_low_ceiling(&self, from: Vector3<f64>, to: Vector3<f64>) -> bool {
+        let entity = self.get_entity();
+        if self.is_spectator()
+            || entity.is_fall_flying()
+            || entity.is_swimming()
+            || self.is_sleeping()
+            || self.living_entity.is_auto_spin_attack()
+        {
+            return false;
+        }
+        let standing = entity.get_dimensions(EntityPose::Standing);
+        let bounds = |pos: Vector3<f64>| {
+            BoundingBox::new_from_pos(pos.x, pos.y, pos.z, &standing).contract_all(1.0e-7)
+        };
+        let mut head = bounds(to);
+        head.min.y = to.y + f64::from(standing.height) * 0.5;
+        // A client can predict a crouch before its sneak input arrives. Check the actual
+        // shapes, and allow escape if a block was placed on an existing player.
+        let old = bounds(from);
+        self.world()
+            .get_block_collisions(head, self)
+            .0
+            .iter()
+            .any(|shape| !shape.intersects(&old))
+    }
+
     /// Vanilla `handlePlayerPositionChange`. Does not write `Entity.velocity`; that stays server
     /// owned (`deltaMovement`). Client motion this tick is `Entity.movement`.
     #[allow(clippy::too_many_lines)]
@@ -278,6 +306,14 @@ impl Player {
         }
 
         let pos = target.unwrap_or(last_pos);
+        if pos != last_pos
+            && crate::entity::knockback::active().legacy_combat
+            && self.enters_low_ceiling(last_pos, pos)
+        {
+            self.apply_and_broadcast_look(requested);
+            self.reject_client_move();
+            return ClientMoveOutcome::Rejected;
+        }
         let was_on_ground = entity.on_ground.load(Ordering::Relaxed);
         entity.set_pos(pos);
 

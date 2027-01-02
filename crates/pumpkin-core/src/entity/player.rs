@@ -2017,6 +2017,10 @@ impl Player {
                 crate::enchantment::EnchantmentHelper::modify_melee_knockback(stack, 0.0) as u32;
             if let Some(enchantments) = stack.get_data_component::<EnchantmentsImpl>() {
                 for (enchantment, level) in enchantments.enchantment.iter() {
+                    if kb.legacy_combat && *enchantment == &pumpkin_data::Enchantment::SHARPNESS {
+                        extra_ench_damage += 1.25 * f64::from(*level);
+                        continue;
+                    }
                     enchantment.modify_damage_against(
                         *level,
                         &mut extra_ench_damage,
@@ -3027,7 +3031,8 @@ impl Player {
 
         self.update_swimming();
         let desired_pose = self.get_desired_pose();
-        let actual_pose = if self.gamemode.load() == GameMode::Spectator
+        let actual_pose = if super::knockback::active().legacy_combat
+            || self.gamemode.load() == GameMode::Spectator
             || self.get_entity().has_vehicle()
             || self.can_fit_pose(desired_pose)
         {
@@ -6945,11 +6950,15 @@ impl Player {
                 Difficulty::Hard => amount * 3.0 / 2.0,
             };
         }
-        if amount == 0.0
-            && !crate::entity::living::source_weapon_item(source).is_some_and(|weapon| {
-                weapon.get_item().has_tag(
-                    &pumpkin_data::tag::Item::MINECRAFT_KNOCKS_BACK_PLAYERS_EVEN_WITH_ZERO_DAMAGE,
-                ) || weapon.get_item().id == pumpkin_data::item::Item::EGG.id
+        if amount == 0.0 && !super::living::knocks_back_at_zero_damage(source) {
+            return false;
+        }
+        if source.is_some_and(|s| super::living::is_classic_projectile(s.get_entity()))
+            && cause.and_then(EntityBase::get_player).is_some()
+            && super::knockback::active().legacy_combat
+            && self.world().server.upgrade().is_some_and(|server| {
+                let pvp = &server.advanced_config.pvp;
+                !pvp.enabled || (pvp.protect_creative && self.is_creative())
             })
         {
             return false;
@@ -11514,6 +11523,142 @@ mod tests {
         assert!(player.damage_generic(4.0));
         assert_eq!(player.last_sent_health.load(Ordering::Relaxed), 3);
         assert_eq!(player.living_entity.health.load(), 20.0);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "run alone: switches the server-wide knockback profile"]
+    async fn legacy_projectiles_and_slab_clearance() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{ClientMove, ClientMoveOutcome};
+        use crate::entity::{
+            Entity, EntityBase,
+            ai::test_support,
+            knockback,
+            projectile::{
+                ProjectileHit, egg::EggEntity, fishing_bobber::FishingBobberEntity,
+                snowball::SnowballEntity,
+            },
+        };
+        use pumpkin_data::{
+            block_properties::{SlabType, WhiteWoolSlabLikeProperties},
+            damage::DamageType,
+            dimension::Dimension,
+            entity::{EntityPose, EntityType},
+        };
+        use pumpkin_util::Hand;
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (attacker, _a) = test_support::java_sound_recipient(&server, &world, "Thrower")?;
+        let (target, _b) = test_support::java_sound_recipient(&server, &world, "Target")?;
+        target.set_client_loaded(true);
+        attacker.set_client_loaded(true);
+        let start = Vector3::new(4.5, 64.0, 6.5);
+        attacker.get_entity().set_pos(Vector3::new(4.5, 64.0, 4.5));
+        target.get_entity().set_pos(start);
+        let hit = || ProjectileHit::Entity {
+            entity: target.clone(),
+            hit_pos: start,
+            normal: Vector3::new(0.0, 0.0, -1.0),
+        };
+        let cast = || {
+            FishingBobberEntity::new(
+                Entity::new(world.clone(), start, &EntityType::FISHING_BOBBER),
+                &attacker,
+                0.0,
+                0.0,
+                0,
+                0,
+                Hand::Right,
+            )
+        };
+        let egg = EggEntity::new_shot(
+            Entity::new(world.clone(), start, &EntityType::EGG),
+            attacker.get_entity(),
+        );
+        knockback::set_active("vanilla")?;
+        cast().on_hit(hit());
+        egg.on_hit(hit());
+        assert!(target.living_entity.get_last_damage_source().is_none());
+        knockback::set_active("skywars")?;
+        egg.on_hit(hit());
+        assert_eq!(
+            target.living_entity.get_last_damage_source(),
+            Some((DamageType::THROWN, attacker.entity_id()))
+        );
+        let impulse = target.get_entity().velocity.load();
+        assert!(impulse.z > 0.0);
+        let hook = cast();
+        hook.on_hit(hit());
+        assert_eq!(hook.hooked_id(), None);
+        target
+            .living_entity
+            .hurt_cooldown
+            .store(0, Ordering::Relaxed);
+        target.get_entity().velocity.store(Vector3::default());
+        hook.on_hit(hit());
+        assert_eq!(hook.hooked_id(), Some(target.entity_id()));
+        assert_eq!(target.get_entity().velocity.load(), impulse);
+        target
+            .living_entity
+            .hurt_cooldown
+            .store(0, Ordering::Relaxed);
+        target.get_entity().velocity.store(Vector3::default());
+        let snowball = SnowballEntity::new_shot(
+            Entity::new(world.clone(), start, &EntityType::SNOWBALL),
+            attacker.get_entity(),
+        );
+        snowball.on_hit(hit());
+        assert_eq!(target.get_entity().velocity.load(), impulse);
+        assert_eq!(target.living_entity.health.load(), 20.0);
+        target
+            .living_entity
+            .set_attribute_base(&pumpkin_data::attributes::Attributes::ARMOR, 10.0);
+        let after_armor = || {
+            target.living_entity.get_damage_after_armor_absorb(
+                target.as_ref(),
+                10.0,
+                &DamageType::PLAYER_ATTACK,
+                None,
+            )
+        };
+        assert_eq!(after_armor(), 6.0);
+
+        let chunk = ChunkData::empty_sync(0, 0);
+        let slab = &Block::STONE_SLAB;
+        let mut props = WhiteWoolSlabLikeProperties::from_state_id(slab.default_state.id);
+        props.r#type = SlabType::Top;
+        chunk
+            .section
+            .set_block_absolute_y(5, 65, 6, props.to_state_id(slab));
+        world
+            .level
+            .loaded_chunks
+            .insert(BlockPos::new(5, 65, 6).chunk_position(), chunk.clone());
+        target.get_entity().set_sneaking(true);
+        target.update_player_pose();
+        assert_eq!(target.get_entity().pose.load(), EntityPose::Crouching);
+        assert_eq!(target.get_entity().height(), 1.8);
+        let movement = ClientMove {
+            position: Some(Vector3::new(4.8, 64.0, 6.5)),
+            yaw: None,
+            pitch: None,
+            head_yaw: None,
+            on_ground: true,
+            horizontal_collision: false,
+        };
+        assert_eq!(
+            target.apply_client_move(&server, movement),
+            ClientMoveOutcome::Rejected
+        );
+        assert_eq!(target.position(), start);
+        knockback::set_active("vanilla")?;
+        target.get_entity().refresh_dimensions();
+        assert_eq!(target.get_entity().height(), 1.5);
+        assert_eq!(after_armor(), 8.0);
+        server.shutdown().await;
         Ok(())
     }
 
