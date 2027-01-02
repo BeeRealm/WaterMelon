@@ -27,6 +27,9 @@ use crate::world::chunker;
 use super::Player;
 use super::statistics::StatisticCategory;
 
+// ServerGamePacketListenerImpl.handlePlayerPositionChange allows slight vertical jitter.
+const FLOATING_MIN_DELTA_Y: f64 = -0.03125;
+
 /// One client move this tick, from Java `ServerboundMovePlayerPacket` or Bedrock `PlayerAuthInput`.
 #[derive(Clone, Copy)]
 pub struct ClientMove {
@@ -312,7 +315,8 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .allow_flying;
-            let floating = !self.is_spectator()
+            let floating = delta.y >= FLOATING_MIN_DELTA_Y
+                && !self.is_spectator()
                 && !allow_flight
                 && !may_fly
                 && !self
