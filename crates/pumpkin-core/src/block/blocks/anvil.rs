@@ -110,7 +110,8 @@ impl ScreenHandlerFactory for AnvilScreenFactory {
         _player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
         let inventory = Arc::new(SimpleInventory::new(3));
-        let handler = AnvilScreenHandler::new(sync_id, player_inventory, inventory);
+        let mut handler = AnvilScreenHandler::new(sync_id, player_inventory, inventory);
+        handler.legacy = crate::entity::knockback::active().legacy_combat;
         let concrete_arc = Arc::new(Mutex::new(handler));
 
         Some(concrete_arc as SharedScreenHandler)

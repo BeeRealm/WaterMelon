@@ -1,6 +1,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
+use super::legacy;
 use crate::inventory::Inventory;
 use pumpkin_data::Enchantment;
 use pumpkin_data::data_component_impl::EnchantableImpl;
@@ -21,6 +22,26 @@ use crate::{
 };
 
 struct LapisSlot(NormalSlot);
+
+struct EnchantInput(NormalSlot);
+
+impl Slot for EnchantInput {
+    fn get_inventory(&self) -> Arc<dyn Inventory> {
+        self.0.get_inventory()
+    }
+    fn get_index(&self) -> usize {
+        self.0.get_index()
+    }
+    fn set_id(&self, id: usize) {
+        self.0.set_id(id);
+    }
+    fn mark_dirty(&self) {
+        self.0.mark_dirty();
+    }
+    fn get_max_item_count(&self) -> u8 {
+        1
+    }
+}
 
 fn is_lapis(stack: &ItemStack) -> bool {
     stack.item == &Item::LAPIS_LAZULI
@@ -62,6 +83,7 @@ pub struct EnchantingTableScreenHandler {
     pub enchantment_level: [i32; 3],
     pub enchantment_seed: i32,
     pub bookshelf_count: i32,
+    pub legacy: bool,
 }
 
 impl EnchantingTableScreenHandler {
@@ -72,6 +94,24 @@ impl EnchantingTableScreenHandler {
         enchantment_seed: i32,
         bookshelf_count: i32,
     ) -> Self {
+        Self::with_rules(
+            sync_id,
+            player_inventory,
+            inventory,
+            enchantment_seed,
+            bookshelf_count,
+            false,
+        )
+    }
+
+    pub fn with_rules(
+        sync_id: u8,
+        player_inventory: &Arc<PlayerInventory>,
+        inventory: &Arc<dyn Inventory>,
+        enchantment_seed: i32,
+        bookshelf_count: i32,
+        legacy: bool,
+    ) -> Self {
         let mut handler = Self {
             inventory: inventory.clone(),
             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(WindowType::Enchantment)),
@@ -80,10 +120,16 @@ impl EnchantingTableScreenHandler {
             enchantment_level: [-1; 3],
             enchantment_seed,
             bookshelf_count,
+            legacy,
         };
 
         // Enchanting slots: 0 is item, 1 is lapis
-        handler.add_slot(Arc::new(NormalSlot::new(inventory.clone(), 0)));
+        let input = NormalSlot::new(inventory.clone(), 0);
+        if legacy {
+            handler.add_slot(Arc::new(EnchantInput(input)));
+        } else {
+            handler.add_slot(Arc::new(input));
+        }
         handler.add_slot(Arc::new(LapisSlot::new(inventory.clone())));
 
         let player_inventory: Arc<dyn Inventory> = player_inventory.clone();
@@ -106,7 +152,7 @@ impl EnchantingTableScreenHandler {
                 .get_data_component::<EnchantableImpl>()
                 .map_or(0, |e| e.value);
 
-            if enchantability <= 0 {
+            if enchantability <= 0 || (self.legacy && !legacy::table_item(item.item)) {
                 for i in 0..3 {
                     self.level_requirements[i] = 0;
                     self.enchantment_id[i] = -1;
@@ -127,6 +173,7 @@ impl EnchantingTableScreenHandler {
                             &mut random,
                             &item,
                             self.level_requirements[i],
+                            self.legacy,
                         );
                         if enchantments.is_empty() {
                             self.enchantment_id[i] = -1;
@@ -166,11 +213,17 @@ impl EnchantingTableScreenHandler {
         let b = self.bookshelf_count;
         let level = random.next_bounded_i32(8) + 1 + (b >> 1) + random.next_bounded_i32(b + 1);
 
-        match slot {
+        let requirement = match slot {
             0 => (level / 3).max(1),
+            1 if self.legacy => level * 2 / 3 + 1,
             1 => (level * 2 / 3 + 7).max(1),
             2 => level.max(b * 2).max(1),
             _ => 0,
+        };
+        if self.legacy && requirement <= slot as i32 {
+            0
+        } else {
+            requirement
         }
     }
 
@@ -182,6 +235,7 @@ impl EnchantingTableScreenHandler {
         random: &mut LegacyRand,
         item: &ItemStack,
         level: i32,
+        legacy: bool,
     ) -> Vec<(&'static Enchantment, i32)> {
         let enchantability = item
             .get_data_component::<EnchantableImpl>()
@@ -194,21 +248,25 @@ impl EnchantingTableScreenHandler {
         enchant_level = (enchant_level as f32 * (1.0 + bonus)).round() as i32;
         enchant_level = enchant_level.max(1);
 
-        let mut available = Vec::new();
-        // TODO: vanilla also enchants books here, with every enchantment of the tag.
-        let offered = HolderSet::Tag(&EnchantmentTag::MINECRAFT_IN_ENCHANTING_TABLE);
-        for enchant in Enchantment::members(offered) {
-            if enchant.is_primary_item(item.item) {
-                for l in (1..=enchant.max_level).rev() {
-                    if enchant_level >= enchant.min_cost.calculate(l)
-                        && enchant_level <= enchant.max_cost.calculate(l)
-                    {
-                        available.push((enchant, l));
-                        break;
+        let mut available = if legacy {
+            legacy::candidates(item, enchant_level)
+        } else {
+            let mut available = Vec::new();
+            let offered = HolderSet::Tag(&EnchantmentTag::MINECRAFT_IN_ENCHANTING_TABLE);
+            for enchant in Enchantment::members(offered) {
+                if enchant.is_primary_item(item.item) {
+                    for l in (1..=enchant.max_level).rev() {
+                        if enchant_level >= enchant.min_cost.calculate(l)
+                            && enchant_level <= enchant.max_cost.calculate(l)
+                        {
+                            available.push((enchant, l));
+                            break;
+                        }
                     }
                 }
             }
-        }
+            available
+        };
 
         if available.is_empty() {
             return Vec::new();
@@ -235,18 +293,29 @@ impl EnchantingTableScreenHandler {
 
             // Add more?
             let mut current_level = enchant_level;
-            // TODO: vanilla compares with the whole cost here and halves it only after a pick.
-            while random.next_bounded_i32(50) <= (current_level + 1) / 2 {
+            while random.next_bounded_i32(50)
+                <= if legacy {
+                    current_level
+                } else {
+                    (current_level + 1) / 2
+                }
+            {
                 available.retain(|(e, _)| {
-                    for (se, _) in &result {
-                        if !e.are_compatible(se) {
-                            return false;
+                    result.iter().all(|(se, _)| {
+                        if legacy {
+                            legacy::compatible(se, e)
+                        } else {
+                            e.are_compatible(se)
                         }
-                    }
-                    true
+                    })
                 });
 
                 if available.is_empty() {
+                    if legacy {
+                        // Keep consuming the 1.8 rolls before choosing the displayed clue.
+                        current_level /= 2;
+                        continue;
+                    }
                     break;
                 }
 
@@ -263,6 +332,9 @@ impl EnchantingTableScreenHandler {
             }
         }
 
+        if legacy && item.item == &Item::BOOK && result.len() > 1 {
+            result.remove(random.next_bounded_i32(result.len() as i32) as usize);
+        }
         result
     }
 
@@ -293,7 +365,11 @@ impl EnchantingTableScreenHandler {
 
             let (id, val) = WindowProperty::new(
                 EnchantmentTable::EnchantmentSeed,
-                (self.enchantment_seed & 0xFFFF) as i16,
+                (if self.legacy {
+                    self.enchantment_seed & !15
+                } else {
+                    self.enchantment_seed
+                }) as i16,
             )
             .into_tuple();
             sync_handler.update_property(&self.behaviour, id as i32, val as i32);
@@ -329,7 +405,10 @@ impl ScreenHandler for EnchantingTableScreenHandler {
         }
 
         let level_req = self.level_requirements[id as usize];
-        if player.experience_level() < level_req && !player.is_creative() {
+        if (self.legacy
+            && (level_req <= 0 || (!player.is_creative() && player.experience_level() < id + 1)))
+            || (player.experience_level() < level_req && !player.is_creative())
+        {
             return false;
         }
 
@@ -347,12 +426,16 @@ impl ScreenHandler for EnchantingTableScreenHandler {
         // Perform enchantment
         let mut item_stack = self.inventory.get_stack(0);
 
-        if item_stack.is_empty() || item_stack.has_enchantments() {
+        if item_stack.is_empty()
+            || item_stack.has_enchantments()
+            || (self.legacy && (item_stack.item_count != 1 || !legacy::table_item(item_stack.item)))
+        {
             return false;
         }
 
         let mut random = self.create_enchantment_random(id as usize);
-        let mut enchantments = Self::get_enchantment_list(&mut random, &item_stack, level_req);
+        let mut enchantments =
+            Self::get_enchantment_list(&mut random, &item_stack, level_req, self.legacy);
 
         if enchantments.is_empty() {
             return false;
@@ -370,8 +453,13 @@ impl ScreenHandler for EnchantingTableScreenHandler {
             self.inventory.set_stack(1, lapis_stack);
         }
 
-        for (enchant, level) in enchantments {
-            item_stack.add_enchantment(enchant, level as u16);
+        if self.legacy && item_stack.item == &Item::BOOK {
+            item_stack = item_stack.transmute_copy(&Item::ENCHANTED_BOOK, 1);
+            crate::anvil::set_enchantments(&mut item_stack, enchantments);
+        } else {
+            for (enchant, level) in enchantments {
+                item_stack.add_enchantment(enchant, level as u16);
+            }
         }
         self.inventory.set_stack(0, item_stack);
 
@@ -470,7 +558,8 @@ mod tests {
         let mut offered = 0;
         for seed in 0..200 {
             let mut random = LegacyRand::from_seed(seed);
-            let offers = EnchantingTableScreenHandler::get_enchantment_list(&mut random, &axe, 30);
+            let offers =
+                EnchantingTableScreenHandler::get_enchantment_list(&mut random, &axe, 30, false);
             assert!(offers.iter().all(|(e, _)| e.is_primary_item(axe.item)));
             assert!(offers.iter().all(|(e, _)| **e != Enchantment::SHARPNESS));
             offered += offers.len();
