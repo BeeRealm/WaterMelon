@@ -5558,7 +5558,8 @@ impl Player {
 
     /// Hide another player's entity from this viewer without changing the player list.
     pub fn hide_player(&self, other_id: uuid::Uuid) {
-        let changed = self.hidden_players
+        let changed = self
+            .hidden_players
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(other_id);
@@ -5574,7 +5575,8 @@ impl Player {
 
     /// Resume normal tracking, including range, game mode and chunk readiness checks.
     pub fn show_player(&self, other_id: uuid::Uuid) {
-        let changed = self.hidden_players
+        let changed = self
+            .hidden_players
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&other_id);
@@ -11473,6 +11475,47 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn health_tick_during_cancelled_lethal_hit_keeps_player_alive()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            entity::ai::test_support,
+            plugin::api::events::entity::entity_damage::PlayerLethalDamageEvent,
+        };
+        use pumpkin_data::dimension::Dimension;
+
+        struct CancelHit(std::sync::Weak<Player>);
+        impl EventRwHandler<PlayerLethalDamageEvent> for CancelHit {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerLethalDamageEvent,
+            ) -> BoxFuture<'a, ()> {
+                if let Some(player) = self.0.upgrade() {
+                    player.tick_health();
+                    event.cancelled = true;
+                    player.set_health(20.0);
+                }
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Target")?;
+        player.set_client_loaded(true);
+        player.set_health(3.0);
+        server.plugin_manager.register_blocking(
+            Arc::new(CancelHit(Arc::downgrade(&player))),
+            EventPriority::Normal,
+            None,
+        );
+        assert!(player.damage_generic(4.0));
+        assert_eq!(player.last_sent_health.load(Ordering::Relaxed), 3);
+        assert_eq!(player.living_entity.health.load(), 20.0);
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn legacy_hit_waits_for_last_cooldown_tick() -> Result<(), Box<dyn std::error::Error>> {

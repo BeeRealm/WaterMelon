@@ -5080,11 +5080,14 @@ impl LivingEntity {
 
         // Vanilla `actuallyHurt`: armor, absorption and health come before the hurt animation,
         // the sound and the knockback.
-        match caller.get_mob() {
-            Some(mob) => mob.actually_hurt(caller, damage_type, source, cause, incoming),
+        let pending_player_death = match caller.get_mob() {
+            Some(mob) => {
+                mob.actually_hurt(caller, damage_type, source, cause, incoming);
+                false
+            }
             None => self.actually_hurt(caller, damage_type, source, cause, incoming),
-        }
-        let play_sound = took_full_damage && self.health.load() > 0.0;
+        };
+        let play_sound = took_full_damage && !pending_player_death && self.health.load() > 0.0;
 
         self.resolve_mob_responsible_for_damage(damage_type, cause.or(source));
         let config = &server.advanced_config.pvp;
@@ -5145,19 +5148,26 @@ impl LivingEntity {
             }
         }
 
-        if self.health.load() <= 0.0 && !self.check_totem_death_protection(caller, &damage_type) {
+        if (pending_player_death || self.health.load() <= 0.0)
+            && !self.check_totem_death_protection(caller, &damage_type)
+        {
             if let Some(player) = caller.get_player() {
-                let event = crate::plugin::api::events::entity::entity_damage::PlayerLethalDamageEvent {
-                    world: Arc::clone(&world),
-                    entity_id: self.entity.entity_id,
-                    damage_type,
-                    attacker: cause
-                        .or(source)
-                        .and_then(EntityBase::get_player)
-                        .map(|p| p.gameprofile.id),
-                    cancelled: false,
-                };
-                if server.plugin_manager.fire_blocking(&server, event).cancelled {
+                let event =
+                    crate::plugin::api::events::entity::entity_damage::PlayerLethalDamageEvent {
+                        world: Arc::clone(&world),
+                        entity_id: self.entity.entity_id,
+                        damage_type,
+                        attacker: cause
+                            .or(source)
+                            .and_then(EntityBase::get_player)
+                            .map(|p| p.gameprofile.id),
+                        cancelled: false,
+                    };
+                if server
+                    .plugin_manager
+                    .fire_blocking(&server, event)
+                    .cancelled
+                {
                     if self.health.load() <= 0.0 {
                         player.set_health(1.0);
                     }
@@ -5199,6 +5209,7 @@ impl LivingEntity {
 
     /// Vanilla `LivingEntity.actuallyHurt`: armor, enchantments and effects, then absorption and
     /// health. A mob that overrides it through `Mob::actually_hurt` calls this first.
+    /// Returns whether a lethal player hit still needs a totem or plugin decision.
     pub(crate) fn actually_hurt(
         &self,
         caller: &dyn EntityBase,
@@ -5206,7 +5217,7 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
         damage: f32,
-    ) {
+    ) -> bool {
         let world = self.entity.world.load();
         let damage_after_armor =
             self.get_damage_after_armor_absorb(caller, damage, &damage_type, source);
@@ -5246,6 +5257,8 @@ impl LivingEntity {
 
         let max_h = self.get_max_health();
         let new_health = (self.health.load() - dmg_to_health).clamp(0.0, max_h);
+        let pending_player_death =
+            dmg_to_health > 0.0 && new_health <= 0.0 && caller.get_player().is_some();
 
         if dmg_to_health > 0.0 {
             if let Some(player) = caller.get_player() {
@@ -5261,9 +5274,8 @@ impl LivingEntity {
 
             if new_health > 0.0 {
                 self.set_health(new_health);
-            } else {
-                // Defer network sync of `0.0` until `check_totem_death_protection` runs, so a
-                // Totem rescue sends `1.0` directly without a spurious `0.0` death packet.
+            } else if !pending_player_death {
+                // A concurrent player tick can send even an unsynced zero to the client.
                 self.health.store(0.0);
             }
 
@@ -5289,7 +5301,7 @@ impl LivingEntity {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 tracker.record_damage(
                     current_tick,
-                    self.health.load() > 0.0 && !self.dead.load(Relaxed),
+                    !pending_player_death && self.health.load() > 0.0 && !self.dead.load(Relaxed),
                     fall_distance,
                     fall_location,
                     damage_type,
@@ -5303,6 +5315,7 @@ impl LivingEntity {
             self.entity
                 .emit_own_game_event(caller, GameEvent::EntityDamage);
         }
+        pending_player_death
     }
 
     pub fn damage(&self, caller: &dyn EntityBase, amount: f32, damage_type: DamageType) -> bool {

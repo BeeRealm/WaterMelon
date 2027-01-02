@@ -9,8 +9,8 @@ use pumpkin_macros::{Event, cancellable};
 use crate::world::World;
 
 /// Fired after mitigation and totem protection, before syncing zero health or starting death.
-/// Cancellation keeps the hit and its costs, but prevents death. A handler may set
-/// positive health; otherwise the server restores one health point.
+/// Cancellation keeps the hit and its costs, but prevents death. Health stays at
+/// its pre-hit value unless a handler changes it.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct PlayerLethalDamageEvent {
