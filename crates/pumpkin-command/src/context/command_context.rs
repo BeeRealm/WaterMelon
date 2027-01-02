@@ -267,7 +267,7 @@ impl<'a, S: CommandSource> ContextChain<'a, S> {
 
         let result = executable.command.as_ref().map_or_else(
             || panic!("Expected `executable` to be executable"),
-            |command| command.execute(&context_to_use),
+            |command| source.execute_callback(command, &context_to_use),
         );
 
         // One fallible call keeps this frame small; nested functions recurse through it.

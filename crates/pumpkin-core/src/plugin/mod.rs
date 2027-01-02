@@ -32,6 +32,7 @@ pub mod loader;
 /// host features.
 pub mod permissions;
 mod reloading;
+pub mod timings;
 mod unload;
 
 use unload::{UnloadGuard, release_library};
@@ -636,6 +637,7 @@ impl PluginManager {
     /// Create a new plugin manager with the given extra loaders and the native fallback loader
     #[must_use]
     pub fn new(extra_loaders: Vec<Arc<dyn PluginLoader>>) -> Self {
+        timings::registry();
         // Place extra loaders (such as `WasmPluginLoader` and `NativeWitPluginLoader`) ahead of
         // the legacy Rust-ABI `NativePluginLoader`, which matches any OS shared library extension.
         let loaders = extra_loaders
@@ -2409,11 +2411,28 @@ impl PluginManager {
             .is_some_and(|handlers| !handlers.is_empty())
     }
 
+    async fn call_handler<E: Payload>(
+        &self,
+        server: &Arc<Server>,
+        handler: &dyn DynEventHandler,
+        event: QueuedEvent,
+        kind: timings::CallbackKind,
+    ) {
+        let timer = self.callback_timer();
+        handler.handle_dyn(server, event).await;
+        if let Some(timer) = timer
+            && let Some(owner) = handler.source()
+        {
+            timer.finish(owner, kind, E::get_name_static());
+        }
+    }
+
     #[expect(
         clippy::expect_used,
         reason = "Only the typed dispatch wrapper takes the payload, after handlers finish."
     )]
     async fn dispatch_event<E: Payload + 'static>(
+        &self,
         server: &Arc<Server>,
         event: E,
         handlers: &[Arc<dyn DynEventHandler>],
@@ -2423,12 +2442,13 @@ impl PluginManager {
         for handler in handlers.iter().filter(|handler| handler.is_blocking()) {
             let slot_clone: Arc<RwLock<dyn EventSlot>> = slot.clone();
 
-            handler
-                .handle_dyn(
-                    server,
-                    QueuedEvent(QueuedEventInner::ReadWrite(slot_clone.write_owned().await)),
-                )
-                .await;
+            self.call_handler::<E>(
+                server,
+                handler.as_ref(),
+                QueuedEvent(QueuedEventInner::ReadWrite(slot_clone.write_owned().await)),
+                timings::CallbackKind::BlockingEvent,
+            )
+            .await;
         }
 
         join_all(
@@ -2437,15 +2457,14 @@ impl PluginManager {
                 .filter(|handler| !handler.is_blocking())
                 .map(|handler| {
                     let slot_clone: Arc<RwLock<dyn EventSlot>> = slot.clone();
-                    async {
-                        handler
-                            .handle_dyn(
-                                server,
-                                QueuedEvent(QueuedEventInner::ReadOnly(
-                                    slot_clone.read_owned().await,
-                                )),
-                            )
-                            .await;
+                    async move {
+                        self.call_handler::<E>(
+                            server,
+                            handler.as_ref(),
+                            QueuedEvent(QueuedEventInner::ReadOnly(slot_clone.read_owned().await)),
+                            timings::CallbackKind::ReadOnlyEvent,
+                        )
+                        .await;
                     }
                 }),
         )
@@ -2463,7 +2482,7 @@ impl PluginManager {
         else {
             return event;
         };
-        Self::dispatch_event(server, event, handlers).await
+        self.dispatch_event(server, event, handlers).await
     }
 
     /// Runs handlers synchronously, returning immediately when none are registered.
@@ -2484,7 +2503,7 @@ impl PluginManager {
         Self::block_on_dispatch(
             server,
             pin!(async {
-                result = Some(Self::dispatch_event(server, event, handlers).await);
+                result = Some(self.dispatch_event(server, event, handlers).await);
             }),
         );
         result.expect("blocking dispatch returned the event")
@@ -2522,7 +2541,12 @@ impl PluginManager {
             target_plugin.instance.clone()
         };
         if let Some(instance) = instance {
-            Ok(instance.on_ipc_message(sender, message).await)
+            let timer = self.callback_timer();
+            let result = instance.on_ipc_message(sender, message).await;
+            if let Some(timer) = timer {
+                timer.finish(recipient, timings::CallbackKind::Ipc, "on_ipc_message");
+            }
+            Ok(result)
         } else {
             Err(())
         }

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, Weak, atomic::Ordering as AtomicOrdering};
 
 use crate::plugin::WasmPlugin;
 use crate::runtime::guest_exports;
+use pumpkin_core::plugin::timings::CallbackKind;
 use pumpkin_core::server::Server;
 use pumpkin_plugin_host::scheduler::TaskOwner;
 
@@ -232,12 +233,21 @@ fn run_task(server: &Arc<Server>, task: &ScheduledTask) {
             .call_guest(move |mut guest| {
                 Box::pin(async move {
                     let instance = guest_exports::<crate::Plugin>(&plugin_instance)?;
+                    let timer = server_clone.plugin_manager.callback_timer();
                     let server_resource =
                         guest.with(|mut store| store.data_mut().add(server_clone))?;
                     // The guest owns this resource and may drop it before reusing its slot.
-                    instance
+                    let result = instance
                         .call_handle_task(&mut guest, handler_id, server_resource)
-                        .await
+                        .await;
+                    if let Some(timer) = timer {
+                        guest.with(|mut store| {
+                            if let Some(name) = store.data_mut().name.as_deref() {
+                                timer.finish(name, CallbackKind::ScheduledTask, "handle_task");
+                            }
+                        });
+                    }
+                    result
                 })
             })
             .await

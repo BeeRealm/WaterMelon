@@ -8,6 +8,7 @@ use libloading::Library;
 use crate::plugin::{
     PLUGIN_API_VERSION,
     loader::{PluginLoadFuture, PluginUnloadFuture},
+    timings,
 };
 
 use super::{LoaderError, Path, Plugin, PluginLoader, PluginMetadata};
@@ -42,10 +43,16 @@ impl PluginLoader for NativePluginLoader {
             // Older plugins have no allocator slot. The host counter lives for the process.
             // SAFETY: pumpkin-core exports this versioned symbol with this exact type.
             unsafe {
-                if let Ok(slot) = library
-                    .get::<*const OnceLock<&'static AtomicI32>>(b"PUMPKIN_ENTITY_IDS_V1")
+                if let Ok(slot) =
+                    library.get::<*const OnceLock<&'static AtomicI32>>(b"PUMPKIN_ENTITY_IDS_V1")
                 {
                     (**slot).get_or_init(crate::entity::entity_ids);
+                }
+                // The optional timing slot points to the host's process-lifetime registry.
+                if let Ok(slot) = library.get::<*const OnceLock<&'static dyn timings::Registry>>(
+                    b"PUMPKIN_CALLBACK_TIMINGS_V1",
+                ) {
+                    (**slot).get_or_init(timings::registry);
                 }
             }
 

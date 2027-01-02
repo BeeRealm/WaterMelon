@@ -1,7 +1,10 @@
 use crate::command::CommandSender;
 use crate::command::argument_types::entity_anchor::{EntityAnchor, EntityAnchorExt};
+use crate::command::context::CommandContext;
+use crate::command::node::{Command, CommandExecutorResult};
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
+use crate::plugin::timings::{CallbackKind, plugin_command};
 use crate::server::Server;
 use crate::world::World;
 use pumpkin_command::errors::command_syntax_error::CommandSyntaxError;
@@ -464,6 +467,24 @@ impl CommandSource {
 }
 
 impl pumpkin_command::source::CommandSource for CommandSource {
+    fn execute_callback(
+        &self,
+        command: &Command,
+        context: &CommandContext,
+    ) -> CommandExecutorResult {
+        let timer = self
+            .server
+            .as_ref()
+            .and_then(|s| s.plugin_manager.callback_timer());
+        let result = command.execute(context);
+        if let Some(timer) = timer
+            && let Some((owner, name)) = plugin_command(context)
+        {
+            timer.finish(owner, CallbackKind::Command, name);
+        }
+        result
+    }
+
     fn send_message(&self, message: TextComponent) {
         self.send_message(message);
     }
