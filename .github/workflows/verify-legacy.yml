@@ -29,3 +29,5 @@ jobs:
         run: |
           cargo test --locked -p pumpkin-core --lib legacy_projectiles_and_slab_clearance -- --ignored
           cargo test --locked -p pumpkin-core --lib legacy_reel_preserves_player_knockback -- --ignored
+      - name: Verify viewer visibility and tracker transitions
+        run: cargo test --locked -p pumpkin-core --lib -- --test-threads=2 world::tests::viewer_visibility world::tests::bedrock_login world::tests::java_login world::tests::tab_list_cleanup world::entities::entity_tracker:: net::java::play::confirm_teleport::

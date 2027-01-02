@@ -3162,7 +3162,9 @@ impl World {
                     &event.join_message,
                     pumpkin_util::translation::Locale::EnUs,
                 ),
-                recipients.iter(),
+                recipients
+                    .iter()
+                    .filter(|p| p.can_see_player(&player.gameprofile.id)),
             );
             info!("{}", event.join_message.to_pretty_console());
         }
@@ -4281,6 +4283,42 @@ impl World {
         (players, unlisted)
     }
 
+    /// Queue the common packet once per audience. Order each enqueue against
+    /// hide_entity so a stale rank or login refresh cannot restore a removed profile.
+    pub(crate) fn broadcast_visible_profiles<'a>(
+        packet: &CPlayerInfoUpdate<'_>,
+        recipients: impl Iterator<Item = &'a Arc<Player>>,
+    ) {
+        let Ok(data) = JavaClient::encode_packet(packet) else {
+            return;
+        };
+        for viewer in recipients {
+            let Some(client) = viewer.client.java() else {
+                continue;
+            };
+            let hidden = viewer
+                .hidden_players
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if hidden.is_empty() || packet.players.iter().all(|p| !hidden.contains(&p.uuid)) {
+                client.try_enqueue_packet(data.clone());
+            } else if packet.players.len() > 1 {
+                let entries: Vec<_> = packet
+                    .players
+                    .iter()
+                    .filter(|p| !hidden.contains(&p.uuid))
+                    .map(|p| java::client::play::Player {
+                        uuid: p.uuid,
+                        actions: p.actions,
+                    })
+                    .collect();
+                if !entries.is_empty() {
+                    client.try_send_packet(&CPlayerInfoUpdate::new(packet.actions, &entries));
+                }
+            }
+        }
+    }
+
     fn broadcast_new_player(&self, player: &Arc<Player>, except: Option<Uuid>) {
         let profile = &player.gameprofile;
         let properties = profile.properties.load();
@@ -4305,7 +4343,7 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             let (players, unlisted) = self.tab_audience(&server);
             let recipients = players.iter().filter(|p| Some(p.gameprofile.id) != except);
-            Self::broadcast_java_players(&java, recipients.clone());
+            Self::broadcast_visible_profiles(&java, recipients.clone());
             Self::send_bedrock_tab_list_visibility(&server, player, recipients);
             for client in unlisted.iter().filter_map(|viewer| viewer.client.java()) {
                 Self::enqueue_java_profiles(
@@ -4323,7 +4361,7 @@ impl World {
                 self.players
                     .load()
                     .iter()
-                    .filter(|p| Some(p.gameprofile.id) != except),
+                    .filter(|p| Some(p.gameprofile.id) != except && p.can_see_player(&profile.id)),
             );
         }
     }
@@ -4343,6 +4381,40 @@ impl World {
         }
     }
 
+    // Explicit hides also suppress signed messages, so even legacy proxies can remove the profile.
+    pub(crate) fn remove_hidden_profile(viewer: &Player, subject: &Player) {
+        let id = subject.gameprofile.id;
+        if let Some(client) = viewer.client.java() {
+            let hidden = viewer
+                .hidden_players
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if hidden.contains(&id) {
+                client.try_send_packet(&CRemovePlayerInfo::new(&[id]));
+            }
+        } else if let Some(client) = viewer.client.bedrock()
+            && let Ok(data) = client.serialize_packet(&subject.bedrock_player_list_removal())
+        {
+            client.try_enqueue_packet_data_filtering(
+                data,
+                |_| {
+                    let hidden = viewer
+                        .hidden_players
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    hidden.contains(&id).then_some(hidden)
+                },
+                |extra| {
+                    entity_tracker::TrackedEntity::without_list_entry(
+                        extra,
+                        id,
+                        CPlayerList::ACTION_REMOVE,
+                    )
+                },
+            );
+        }
+    }
+
     // Signed chat needs the profile even when unlisted. Otherwise use remove/add because
     // proxies translating to pre-1.19.3 clients discard UpdateListed.
     pub(crate) fn sync_tab_pair(
@@ -4351,6 +4423,9 @@ impl World {
         subject: &Arc<Player>,
         visible: bool,
     ) {
+        if !viewer.can_see_player(&subject.gameprofile.id) {
+            return;
+        }
         if let Some(client) = viewer.client.java() {
             if visible {
                 Self::enqueue_java_player_list_snapshot(
@@ -4467,9 +4542,13 @@ impl World {
         } else if let Some(ref player) = removed_player {
             self.entity_tracker
                 .remove_entity(player.as_ref() as &dyn EntityBase, self);
-            self.broadcast_editioned(
+            Self::broadcast_editioned_to(
                 &CRemoveEntities::new(&[player.entity_id().into()]),
                 &CRemoveActor::new(VarLong(i64::from(player.entity_id()))),
+                self.players
+                    .load()
+                    .iter()
+                    .filter(|p| p.can_see_player(&player.gameprofile.id)),
             );
         }
         if let Some(ref player) = removed_player {
@@ -4494,7 +4573,7 @@ impl World {
                         for recipient in server
                             .world_audience_recipients(self, WorldAudienceChannels::ANNOUNCEMENTS)
                             .iter()
-                            .filter(|p| p.gameprofile.id != uuid)
+                            .filter(|p| p.gameprofile.id != uuid && p.can_see_player(&uuid))
                         {
                             recipient.send_system_message(&event.leave_message);
                         }
@@ -4590,9 +4669,20 @@ impl World {
             Self::TAB_LIST_ADD_FLAGS
         };
 
+        let viewer = client.player.load_full();
+        let hidden = viewer.as_ref().as_ref().map(|p| {
+            p.hidden_players
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
         let entries: Vec<_> = players
             .iter()
             .zip(&actions)
+            .filter(|(player, _)| {
+                hidden
+                    .as_ref()
+                    .is_none_or(|h| !h.contains(&player.gameprofile.id))
+            })
             .filter(|(player, _)| server.is_player_list_entry_current(player))
             .map(|(player, actions)| java::client::play::Player {
                 uuid: player.gameprofile.id,
@@ -4618,6 +4708,7 @@ impl World {
             }
         };
         let id = player.gameprofile.id;
+        let viewer = client.player.load_full();
         client.try_enqueue_packet_data_filtering(
             data,
             |_| {
@@ -4626,9 +4717,15 @@ impl World {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let listed = player.tab_list_listed.load(Ordering::Relaxed);
+                let hidden = viewer.as_ref().as_ref().map(|p| {
+                    p.hidden_players
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                });
                 (listed == (packet.action == CPlayerList::ACTION_ADD)
+                    && hidden.as_ref().is_none_or(|h| !h.contains(&id))
                     && server.is_player_list_entry_current(player))
-                .then_some(visibility)
+                .then_some((visibility, hidden))
             },
             |extra| entity_tracker::TrackedEntity::without_list_entry(extra, id, packet.action),
         );
@@ -4660,7 +4757,9 @@ impl World {
             Self::broadcast_editioned_to(
                 &java,
                 &bedrock,
-                recipients.iter().filter(|p| p.gameprofile.id != ids[0]),
+                recipients
+                    .iter()
+                    .filter(|p| p.gameprofile.id != ids[0] && p.can_see_player(&ids[0])),
             );
         } else {
             self.broadcast_packet_except_editioned(&ids, &java, &bedrock);
@@ -4689,9 +4788,13 @@ impl World {
         };
         self.entity_tracker
             .remove_entity(player.as_ref() as &dyn EntityBase, self);
-        self.broadcast_editioned(
+        Self::broadcast_editioned_to(
             &CRemoveEntities::new(&[player.entity_id().into()]),
             &CRemoveActor::new(VarLong(i64::from(player.entity_id()))),
+            self.players
+                .load()
+                .iter()
+                .filter(|p| p.can_see_player(&player.gameprofile.id)),
         );
         self.players_in_credits.rcu(|current_list| {
             let mut new_list = (**current_list).clone();
@@ -5140,6 +5243,14 @@ impl World {
             BlockBreakingProgress::Stop => (-1, Some((LevelEvent::BlockStopBreak, 0))),
         };
         let je_packet = CSetBlockDestroyStage::new(from.entity_id.into(), location, stage as i8);
+        let players = self.players.load();
+        let watchers = players.iter().filter(|p| {
+            p.gameprofile.id != from.entity_uuid
+                && p.watched_section
+                    .load()
+                    .is_within_distance(chunk_pos.x, chunk_pos.y)
+                && p.can_see_entity(&from.entity_uuid)
+        });
 
         if let Some((event_id, data)) = bedrock_event {
             let be_packet = CLevelEvent {
@@ -5159,14 +5270,9 @@ impl World {
                 client.try_enqueue_packet(packet_data);
             }
 
-            self.broadcast_to_chunk_except_editioned(
-                chunk_pos,
-                &[from.entity_uuid],
-                &je_packet,
-                &be_packet,
-            );
+            Self::broadcast_editioned_to(&je_packet, &be_packet, watchers);
         } else {
-            self.broadcast_to_chunk_except(chunk_pos, &[from.entity_uuid], &je_packet);
+            Self::broadcast_java_players(&je_packet, watchers);
         }
     }
 

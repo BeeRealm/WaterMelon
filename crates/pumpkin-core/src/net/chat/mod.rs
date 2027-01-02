@@ -353,7 +353,7 @@ impl OutgoingChatMessage {
             }
             Self::Player { message } => {
                 let message = message.filter_by_bool(filtered);
-                if message.is_fully_filtered() {
+                if message.is_fully_filtered() || !player.can_see_player(&message.sender()) {
                     return;
                 }
 

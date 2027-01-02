@@ -5129,8 +5129,6 @@ impl Entity {
             }
         }
 
-        let world = self.world.load();
-        let chunk_pos = self.chunk_pos.load();
         let mut metadata = SyncedActorDataList(std::collections::HashMap::new());
         metadata.set(
             entity_data_key::FLAGS,
@@ -5140,20 +5138,7 @@ impl Entity {
             entity_data_key::FLAGS_TWO,
             MetadataValue::Int64(self.bedrock_flags_two.load(Ordering::Relaxed)),
         );
-        let packet = CSetActorData {
-            target_runtime_id: VarULong(self.entity_id as u64),
-            actor_data: metadata,
-            synced_properties: PropertySyncData {
-                int_entries_list: std::collections::HashMap::new(),
-                float_entries_list: std::collections::HashMap::new(),
-            },
-            tick: VarULong(0),
-        };
-        if self.entity_type == &EntityType::WARDEN {
-            self.send_bedrock_actor_data(&packet.actor_data);
-        } else {
-            world.broadcast_to_chunk_bedrock(chunk_pos, &packet);
-        }
+        self.send_bedrock_actor_data(&metadata);
     }
 
     /// Plays sound at this entity's position with the entity's sound category
@@ -5230,6 +5215,7 @@ impl Entity {
                 .load()
                 .is_within_distance(chunk_pos.x, chunk_pos.y)
                 && let ClientPlatform::Bedrock(client) = player.client.as_ref()
+                && player.can_see_entity(&self.entity_uuid)
             {
                 bedrock_recipients.push(client);
             }
@@ -5271,10 +5257,11 @@ impl Entity {
                 packet,
                 players.iter().filter(|player| {
                     player.entity_id() == self.entity_id
-                        || player
-                            .watched_section
-                            .load()
-                            .is_within_distance(chunk_pos.x, chunk_pos.y)
+                        || player.can_see_entity(&self.entity_uuid)
+                            && player
+                                .watched_section
+                                .load()
+                                .is_within_distance(chunk_pos.x, chunk_pos.y)
                 }),
             );
         }
@@ -5681,9 +5668,8 @@ impl Entity {
             .get_entity_by_id(self.entity_id)
             .map_or(position, |entity| entity.tracking_position());
         self.last_sent_pos.store(sent_position);
-        let chunk_pos = self.chunk_pos.load();
-        world.broadcast_to_chunk(
-            chunk_pos,
+        world.send_to_tracking_players(
+            self,
             &CEntityPositionSync::new(
                 self.entity_id.into(),
                 sent_position,
@@ -6200,11 +6186,9 @@ impl Entity {
         };
 
         self.leash_release_cancelled.store(false, Ordering::Relaxed);
-        self.world.load().broadcast_to_chunk_editioned(
-            self.chunk_pos.load(),
-            &je_packet,
-            &be_packet,
-        );
+        self.world
+            .load()
+            .send_to_tracking_players_editioned(self, &je_packet, &be_packet);
     }
 
     /// Removes the leash unless plugins cancel, returning whether this call removed it.
@@ -6475,11 +6459,9 @@ impl Entity {
             tick: VarULong(0),
         };
 
-        self.world.load().broadcast_to_chunk_editioned(
-            self.chunk_pos.load(),
-            &je_packet,
-            &be_packet,
-        );
+        self.world
+            .load()
+            .send_to_tracking_players_editioned(self, &je_packet, &be_packet);
     }
 
     pub fn write_leash_data(&self, nbt: &mut NbtCompound) {

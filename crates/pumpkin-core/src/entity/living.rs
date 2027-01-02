@@ -1334,8 +1334,8 @@ impl LivingEntity {
     /// The take-item packets after a pickup
     pub fn send_pickup_animation(&self, item: &Entity, stack_amount: u32) {
         let chunk_pos = self.entity.chunk_pos.load();
-        self.entity.world.load().broadcast_to_chunk_editioned(
-            chunk_pos,
+        let world = self.entity.world.load();
+        crate::world::World::broadcast_editioned_to(
             &CTakeItemEntity::new(
                 item.entity_id.into(),
                 self.entity.entity_id.into(),
@@ -1345,6 +1345,13 @@ impl LivingEntity {
                 item_runtime_id: VarULong(item.entity_id as u64),
                 actor_runtime_id: VarULong(self.entity.entity_id as u64),
             },
+            world.players.load().iter().filter(|p| {
+                p.watched_section
+                    .load()
+                    .is_within_distance(chunk_pos.x, chunk_pos.y)
+                    && p.can_see_entity(&item.entity_uuid)
+                    && p.can_see_entity(&self.entity.entity_uuid)
+            }),
         );
     }
 
@@ -2150,11 +2157,10 @@ impl LivingEntity {
             added,
             bedrock_event,
         );
-        let chunk_pos = self.entity.chunk_pos.load();
         self.entity
             .world
             .load()
-            .broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
+            .send_to_tracking_players_and_self_editioned(&self.entity, &je_packet, &be_packet);
     }
 
     /// Vanilla `onEffectUpdated` reaches only the entity's own player
@@ -2436,7 +2442,7 @@ impl LivingEntity {
             hand: 0,
         };
 
-        world.broadcast_editioned(&je_packet, &be_packet);
+        world.send_to_tracking_players_and_self_editioned(&self.entity, &je_packet, &be_packet);
     }
 
     pub fn swing_off_hand(&self) {
@@ -2452,7 +2458,7 @@ impl LivingEntity {
             hand: 1,
         };
 
-        world.broadcast_editioned(&je_packet, &be_packet);
+        world.send_to_tracking_players_and_self_editioned(&self.entity, &je_packet, &be_packet);
     }
 
     fn tick_movement(&self, caller: &dyn EntityBase) {

@@ -157,7 +157,7 @@ impl World {
         let mut bedrock_recipients = Vec::new();
 
         for p in players.iter() {
-            if except.contains(&p.gameprofile.id) {
+            if except.contains(&p.gameprofile.id) || except.iter().any(|id| !p.can_see_player(id)) {
                 continue;
             }
             match p.client.as_ref() {
