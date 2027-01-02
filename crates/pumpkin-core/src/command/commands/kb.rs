@@ -9,9 +9,37 @@ use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::knockback;
 
-fn sync_attack_speed_for_all(server: &crate::server::Server) {
+fn sync_combat_rules(server: &crate::server::Server) {
+    use pumpkin_inventory::anvil::AnvilScreenHandler;
+    use pumpkin_inventory::enchanting::enchanting_screen_handler::EnchantingTableScreenHandler;
+    let legacy = knockback::active().legacy_combat;
     let attrs = [pumpkin_data::attributes::Attributes::ATTACK_SPEED];
     for player in server.player_list() {
+        // Never charge for a preview made under a different set of rules.
+        let stale = {
+            let current = player
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let handler = current
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let screen = handler.as_any();
+            screen
+                .downcast_ref::<AnvilScreenHandler>()
+                .is_some_and(|a| a.legacy != legacy)
+                || screen
+                    .downcast_ref::<EnchantingTableScreenHandler>()
+                    .is_some_and(|e| e.legacy != legacy)
+        };
+        if stale {
+            player.close_handled_screen();
+        }
+        player
+            .living_entity
+            .entity
+            .refresh_dimensions_without_relocation();
         crate::entity::attributes::send_attribute_updates_for_living(
             &player.living_entity,
             attrs.to_vec(),
@@ -129,7 +157,7 @@ impl CommandExecutor for SetExecutor {
         let name = StringArgumentType::get(context, ARG_PROFILE)?;
         match knockback::set_active(name) {
             Ok(()) => {
-                sync_attack_speed_for_all(context.server());
+                sync_combat_rules(context.server());
                 context.source.send_feedback(
                     TextComponent::text(format!("Active knockback profile set to '{name}'."))
                         .color_named(NamedColor::Green),
@@ -198,7 +226,7 @@ impl CommandExecutor for EditExecutor {
         match knockback::edit_profile(name, param, value) {
             Ok(_) => {
                 if param == "legacy_combat" {
-                    sync_attack_speed_for_all(context.server());
+                    sync_combat_rules(context.server());
                 }
                 context.source.send_feedback(
                     TextComponent::text(format!(
@@ -241,7 +269,7 @@ impl CommandExecutor for SaveExecutor {
 impl CommandExecutor for ReloadExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let active = knockback::reload();
-        sync_attack_speed_for_all(context.server());
+        sync_combat_rules(context.server());
         context.source.send_feedback(
             TextComponent::text(format!(
                 "Reloaded knockback.toml (active profile: '{active}')."

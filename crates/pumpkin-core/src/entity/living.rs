@@ -4048,13 +4048,7 @@ impl LivingEntity {
         };
 
         if amount <= 0.0 {
-            let knocks_back = source_weapon_item(source).is_some_and(|weapon| {
-                weapon
-                    .get_item()
-                    .has_tag(&tag::Item::MINECRAFT_KNOCKS_BACK_PLAYERS_EVEN_WITH_ZERO_DAMAGE)
-                    || weapon.get_item().id == pumpkin_data::item::Item::EGG.id
-            });
-            if !knocks_back
+            if !knocks_back_at_zero_damage(source)
                 || blocks_attacks.resolve_blocked_damage(damage_type, 1.0, angle_rad) <= 0.0
             {
                 return None;
@@ -4764,6 +4758,9 @@ impl LivingEntity {
             caller.hurt_gear_slots(GearDamage::Armor),
         );
         let armor = self.get_attribute_value(&Attributes::ARMOR).floor() as f32;
+        if caller.get_player().is_some() && super::knockback::active().legacy_combat {
+            return CombatRules::get_damage_after_magic_absorb(damage, armor);
+        }
         let toughness = self.get_attribute_value(&Attributes::ARMOR_TOUGHNESS) as f32;
 
         let weapon = source_weapon_item(source);
@@ -4819,6 +4816,7 @@ impl LivingEntity {
             return damage;
         }
 
+        let legacy = caller.get_player().is_some() && super::knockback::active().legacy_combat;
         let mut epf = 0.0f32;
         {
             let equipment_lock = self
@@ -4837,13 +4835,26 @@ impl LivingEntity {
                     && let Some(enchantments) = stack.get_data_component::<EnchantmentsImpl>()
                 {
                     for (enchantment, level) in enchantments.enchantment.iter() {
-                        enchantment.modify_damage_protection_against(*level, damage_type, &mut epf);
+                        if legacy {
+                            epf += legacy_protection(enchantment, *level, damage_type);
+                        } else {
+                            enchantment.modify_damage_protection_against(
+                                *level,
+                                damage_type,
+                                &mut epf,
+                            );
+                        }
                     }
                 }
             }
         }
 
         if epf > 0.0 {
+            if legacy {
+                // EnchantmentManager rolls once for the whole set, before the 20-point cap.
+                let total = epf.min(25.0) as i32;
+                epf = ((total + 1) / 2 + rand::rng().random_range(0..=total / 2)) as f32;
+            }
             damage = CombatRules::get_damage_after_magic_absorb(damage, epf);
         }
 
@@ -5366,6 +5377,15 @@ impl LivingEntity {
         damage: f32,
     ) {
         let target_pos = self.entity.pos.load();
+        // 1.8 takes the direction from the shooter, even after the hook passes the target.
+        if let Some(shooter) = cause
+            && source.is_some_and(|s| is_classic_projectile(s.get_entity()))
+            && super::knockback::active().legacy_combat
+        {
+            let delta = shooter.get_entity().pos.load() - target_pos;
+            self.knockback(caller, 0.4, delta.x, delta.z, Some(shooter), cause, damage);
+            return;
+        }
         let (dx, dz) = if let Some((x, z)) =
             source.and_then(|source| source.hurt_knockback_direction(&self.entity))
         {
@@ -6345,6 +6365,46 @@ pub(crate) fn prevents_equipment_drop(stack: &ItemStack) -> bool {
             enchantments.enchantment.iter().any(|(enchantment, level)| {
                 *level > 0 && enchantment.effects.prevent_equipment_drop
             })
+        })
+}
+
+fn legacy_protection(enchantment: &Enchantment, level: i32, damage: &DamageType) -> f32 {
+    if level <= 0 || damage.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY) {
+        return 0.0;
+    }
+    let factor = if enchantment == &Enchantment::PROTECTION {
+        0.75
+    } else if enchantment == &Enchantment::FIRE_PROTECTION
+        && damage.has_tag(&tag::DamageType::MINECRAFT_IS_FIRE)
+    {
+        1.25
+    } else if enchantment == &Enchantment::FEATHER_FALLING && damage == &DamageType::FALL {
+        2.5
+    } else if (enchantment == &Enchantment::BLAST_PROTECTION
+        && damage.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION))
+        || (enchantment == &Enchantment::PROJECTILE_PROTECTION
+            && damage.has_tag(&tag::DamageType::MINECRAFT_IS_PROJECTILE))
+    {
+        1.5
+    } else {
+        return 0.0;
+    };
+    ((6.0 + (level as f32).powi(2)) / 3.0 * factor).floor()
+}
+
+pub(super) fn is_classic_projectile(source: &Entity) -> bool {
+    let kind = source.entity_type;
+    kind == &EntityType::EGG || kind == &EntityType::SNOWBALL || kind == &EntityType::FISHING_BOBBER
+}
+
+pub(super) fn knocks_back_at_zero_damage(source: Option<&dyn EntityBase>) -> bool {
+    (source.is_some_and(|s| is_classic_projectile(s.get_entity()))
+        && super::knockback::active().legacy_combat)
+        || source_weapon_item(source).is_some_and(|weapon| {
+            weapon
+                .get_item()
+                .has_tag(&tag::Item::MINECRAFT_KNOCKS_BACK_PLAYERS_EVEN_WITH_ZERO_DAMAGE)
+                || weapon.get_item().id == pumpkin_data::item::Item::EGG.id
         })
 }
 

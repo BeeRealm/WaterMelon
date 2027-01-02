@@ -577,6 +577,9 @@ pub fn may_break(projectile: &dyn EntityBase, world: &World, pos: &BlockPos) -> 
 
 /// Entity boxes grow by up to 0.3 as the projectile ages.
 fn compute_margin(entity: &Entity) -> f64 {
+    if super::living::is_classic_projectile(entity) && super::knockback::active().legacy_combat {
+        return f64::from(0.3_f32);
+    }
     let ticks = entity.tick_count.load(Ordering::Relaxed);
     f64::from(((ticks - 2) as f32 / 20.0).clamp(0.0, 0.3))
 }

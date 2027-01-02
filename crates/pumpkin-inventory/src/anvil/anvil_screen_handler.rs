@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
+use crate::enchanting::legacy;
 use crate::inventory::Inventory;
 use pumpkin_data::Enchantment;
 use pumpkin_data::data_component::DataComponent;
@@ -100,6 +101,7 @@ impl Slot for AnvilResultSlot {
 }
 
 pub struct AnvilScreenHandler {
+    pub legacy: bool,
     pub inventory: Arc<dyn Inventory>,
     behaviour: ScreenHandlerBehaviour,
     pub item_name: Option<String>,
@@ -199,6 +201,7 @@ impl AnvilScreenHandler {
         let only_renaming = Arc::new(AtomicBool::new(false));
 
         let mut handler = Self {
+            legacy: false,
             inventory: inventory.clone(),
             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(WindowType::Anvil)),
             item_name: None,
@@ -292,10 +295,15 @@ impl AnvilScreenHandler {
             self.repair_item_count_cost.store(0, Ordering::Relaxed);
 
             if !addition.is_empty() {
-                let using_book = addition.item == &Item::ENCHANTED_BOOK
-                    || addition
-                        .get_data_component::<StoredEnchantmentsImpl>()
-                        .is_some_and(|s| !s.enchantment.is_empty());
+                let book = addition.item == &Item::ENCHANTED_BOOK;
+                let stored = addition
+                    .get_data_component::<StoredEnchantmentsImpl>()
+                    .is_some_and(|s| !s.enchantment.is_empty());
+                let using_book = if self.legacy {
+                    book && stored
+                } else {
+                    book || stored
+                };
 
                 if result.is_damageable() && input.is_valid_repair_item(&addition) {
                     let max_damage = result.get_max_damage().unwrap_or(0);
@@ -346,6 +354,9 @@ impl AnvilScreenHandler {
                     let mut is_any_enchantment_not_compatible = false;
 
                     for (enchantment, entry_level) in additional_enchantments {
+                        if self.legacy && !legacy::supported(enchantment) {
+                            continue;
+                        }
                         let current = enchantments
                             .iter()
                             .find(|(e, _)| *e == enchantment)
@@ -359,12 +370,19 @@ impl AnvilScreenHandler {
                         let mut compatible =
                             if has_infinite_materials || input.item == &Item::ENCHANTED_BOOK {
                                 true
+                            } else if self.legacy {
+                                legacy::accepts(enchantment, &input, true)
                             } else {
                                 enchantment.can_enchant(input.item)
                             };
 
                         for (other, _) in &enchantments {
-                            if *other != enchantment && !other.are_compatible(enchantment) {
+                            let allowed = if self.legacy {
+                                legacy::compatible(enchantment, other)
+                            } else {
+                                other.are_compatible(enchantment)
+                            };
+                            if *other != enchantment && !allowed {
                                 compatible = false;
                                 price += 1;
                             }
@@ -390,7 +408,7 @@ impl AnvilScreenHandler {
                             }
 
                             price += fee * level;
-                            if input.item_count > 1 {
+                            if !self.legacy && input.item_count > 1 {
                                 price = 40;
                             }
                         } else {
@@ -398,7 +416,10 @@ impl AnvilScreenHandler {
                         }
                     }
 
-                    if is_any_enchantment_not_compatible && !is_any_enchantment_compatible {
+                    if !self.legacy
+                        && is_any_enchantment_not_compatible
+                        && !is_any_enchantment_compatible
+                    {
                         self.inventory.set_stack(2, ItemStack::EMPTY.clone());
                         self.set_repair_cost(0);
                         return;
@@ -435,7 +456,7 @@ impl AnvilScreenHandler {
                 if self.repair_cost.load(Ordering::Relaxed) >= 40 {
                     self.set_repair_cost(39);
                 }
-                self.only_renaming.store(true, Ordering::Relaxed);
+                self.only_renaming.store(!self.legacy, Ordering::Relaxed);
             }
 
             if self.repair_cost.load(Ordering::Relaxed) >= 40 && !has_infinite_materials {
@@ -448,7 +469,7 @@ impl AnvilScreenHandler {
                     base_cost = addition.get_repair_cost();
                 }
 
-                if naming_cost != price || naming_cost == 0 {
+                if self.legacy || naming_cost != price || naming_cost == 0 {
                     base_cost = calculate_increased_repair_cost(base_cost);
                 }
 
@@ -680,6 +701,52 @@ mod tests {
         let result = anvil_inv.get_stack(2);
         assert_eq!(result.get_hover_name(), "Excalibur");
         assert_eq!(result.get_repair_cost(), 0); // Only renaming does not increase repair cost
+    }
+
+    #[test]
+    fn legacy_table_converts_one_book_and_charges_the_selected_slot() {
+        use crate::enchanting::enchanting_screen_handler::EnchantingTableScreenHandler;
+        let player = DummyPlayer::new(40, false);
+        let inventory: Arc<dyn Inventory> = Arc::new(SimpleInventory::new(2));
+        let mut table =
+            EnchantingTableScreenHandler::with_rules(1, &player.inventory, &inventory, 0, 15, true);
+        inventory.set_stack(0, ItemStack::new(1, &Item::BOOK));
+        inventory.set_stack(1, ItemStack::new(4, &Item::LAPIS_LAZULI));
+        table.update_enchantments(&player);
+        assert_eq!(table.level_requirements[2], 30);
+        let clue = (table.enchantment_id[2], table.enchantment_level[2]);
+        assert!(table.on_button_click(&player, 2));
+        let book = inventory.get_stack(0);
+        assert_eq!(book.item, &Item::ENCHANTED_BOOK);
+        let enchants = get_enchantments_for_crafting(&book);
+        assert!(enchants.iter().any(|(e, l)| (i32::from(e.id), *l) == clue));
+        assert_eq!(inventory.get_stack(1).item_count, 1);
+        assert_eq!(player.experience_level(), 37);
+    }
+
+    #[test]
+    fn legacy_rename_increases_the_next_book_price() {
+        let player = DummyPlayer::new(10, false);
+        let inventory = Arc::new(SimpleInventory::new(3));
+        let mut handler = AnvilScreenHandler::new(1, &player.inventory, inventory.clone());
+        handler.legacy = true;
+        inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND_SWORD));
+        handler.set_item_name("Excalibur", false);
+        let renamed = inventory.get_stack(2);
+        assert_eq!(renamed.get_repair_cost(), 1);
+        inventory.set_stack(0, renamed);
+        let mut book = ItemStack::new(1, &Item::ENCHANTED_BOOK);
+        set_enchantments(
+            &mut book,
+            vec![(&Enchantment::FIRE_ASPECT, 2), (&Enchantment::MENDING, 1)],
+        );
+        inventory.set_stack(1, book);
+        handler.create_result(false);
+        assert_eq!(handler.get_cost(), 5);
+        assert_eq!(
+            get_enchantments_for_crafting(&inventory.get_stack(2)),
+            vec![(&Enchantment::FIRE_ASPECT, 2)]
+        );
     }
 
     #[test]

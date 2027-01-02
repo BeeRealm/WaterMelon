@@ -1,0 +1,27 @@
+name: Verify legacy combat and chest packets
+on:
+  push:
+    branches: [verify/legacy-chests]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Check inventory and game rules
+        run: cargo test --locked -p pumpkin-inventory -p pumpkin-core --lib --no-fail-fast -- --test-threads=2 anvil:: enchanting:: net::java::chunk_data:: net::chunk_sender::tests:: world::tests::direct_chunk_edit entity::projectile:: entity::player::tests::legacy_hit
+      - name: Switch combat profiles in isolation
+        run: cargo test --locked -p pumpkin-core --lib legacy_projectiles_and_slab_clearance -- --ignored

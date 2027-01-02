@@ -43,15 +43,27 @@ impl BlockBehaviour for EnchantingTableBlock {
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
         let mut bookshelf_count = 0;
+        let legacy = crate::entity::knockback::active().legacy_combat;
 
         for off_z in -1..=1 {
             for off_x in -1..=1 {
                 if off_z != 0 || off_x != 0 {
+                    if legacy
+                        && !(0..=1).all(|y| {
+                            args.world
+                                .get_block_state(&args.position.add(off_x, y, off_z))
+                                .is_air()
+                        })
+                    {
+                        continue;
+                    }
                     for off_y in 0..=1 {
-                        if !Self::is_power_transmitter(
-                            args.world,
-                            &args.position.add(off_x, off_y, off_z),
-                        ) {
+                        if !legacy
+                            && !Self::is_power_transmitter(
+                                args.world,
+                                &args.position.add(off_x, off_y, off_z),
+                            )
+                        {
                             continue;
                         }
                         if Self::is_bookshelf(
@@ -84,6 +96,7 @@ impl BlockBehaviour for EnchantingTableBlock {
         Some(Box::new(EnchantingTableScreenFactory {
             bookshelf_count,
             seed,
+            legacy,
         }))
     }
 
@@ -109,6 +122,7 @@ impl EnchantingTableBlock {
 struct EnchantingTableScreenFactory {
     bookshelf_count: i32,
     seed: i32,
+    legacy: bool,
 }
 
 impl ScreenHandlerFactory for EnchantingTableScreenFactory {
@@ -119,12 +133,13 @@ impl ScreenHandlerFactory for EnchantingTableScreenFactory {
         _player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
         let inventory: Arc<dyn Inventory> = Arc::new(SimpleInventory::new(2));
-        let handler = EnchantingTableScreenHandler::new(
+        let handler = EnchantingTableScreenHandler::with_rules(
             sync_id,
             player_inventory,
             &inventory,
             self.seed,
             self.bookshelf_count,
+            self.legacy,
         );
         let screen_handler_arc = Arc::new(Mutex::new(handler));
         Some(screen_handler_arc as SharedScreenHandler)

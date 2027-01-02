@@ -19,6 +19,7 @@ use crate::{
 };
 use pumpkin_data::Block;
 use pumpkin_data::attributes::Attributes;
+use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::{EntityStatus, EntityType};
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::item::Item;
@@ -896,7 +897,24 @@ impl EntityBase for FishingBobberEntity {
 
     fn on_hit(&self, hit: ProjectileHit) {
         match hit {
-            ProjectileHit::Entity { entity, .. } => {
+            ProjectileHit::Entity {
+                entity, hit_pos, ..
+            } => {
+                if entity.get_living_entity().is_some()
+                    && crate::entity::knockback::active().legacy_combat
+                {
+                    let owner = self.owner.get(&self.entity.world.load());
+                    if !entity.damage_with_context(
+                        entity.as_ref(),
+                        0.0,
+                        DamageType::THROWN,
+                        Some(hit_pos),
+                        Some(self),
+                        owner.as_deref(),
+                    ) {
+                        return;
+                    }
+                }
                 self.set_hooked_entity(Some(entity.get_entity()));
             }
             ProjectileHit::Block { hit_pos, .. } => {

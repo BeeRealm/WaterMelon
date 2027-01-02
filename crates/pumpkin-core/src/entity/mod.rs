@@ -2741,6 +2741,15 @@ impl Entity {
     /// Vanilla `LivingEntity.getDimensions`: the pose size from data, else the scaled default.
     #[must_use]
     pub fn get_dimensions(&self, pose: EntityPose) -> EntityDimensions {
+        if pose == EntityPose::Crouching
+            && self.entity_type == &EntityType::PLAYER
+            && knockback::active().legacy_combat
+        {
+            // In 1.8 sneaking lowers the eyes but keeps the standing collision box.
+            let mut dimensions = self.get_dimensions(EntityPose::Standing);
+            dimensions.eye_height -= 0.08 * self.scale.load();
+            return dimensions;
+        }
         let baby = self.age.load(Relaxed) < 0;
         if let Some(pose_dimensions) = self.entity_type.pose_dimensions(pose, baby) {
             // Vanilla `SLEEPING_DIMENSIONS` is fixed, so it ignores the scale
