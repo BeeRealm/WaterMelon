@@ -27,10 +27,18 @@ runs:
           if (( $(du -sm "$CARGO_TARGET_DIR" | cut -f1) > 24576 )); then rm -rf -- "$CARGO_TARGET_DIR"; fi
         fi
         python3 "$GITHUB_ACTION_PATH/prepare.py"
-        if [[ -f "$HOST/crates/pumpkin-data/build.rs" && ! -e "$HOST/assets/datapack" ]]; then
+        if grep -q '^name = "pumpkin-data"' Cargo.lock; then
           pack="${CARGO_TARGET_DIR%/target}/pack-$(git -C "$HOST" rev-parse HEAD:crates/pumpkin-data/build.rs)-$(git -C "$HOST" rev-parse HEAD:assets/conventional_tags)"
-          mkdir -p "$pack"
-          ln -s "$pack" "$HOST/assets/datapack"
+          if [[ -f $pack/.complete && -d $pack/data/minecraft ]]; then
+            cp -a "$pack" "$HOST/assets/datapack"
+          else
+            # A cancelled extraction can leave an incomplete directory. Only
+            # promote a pack after the plugin has successfully compiled.
+            rm -rf -- "$pack" "$pack.tmp"
+            touch "$HOST/crates/pumpkin-data/build.rs"
+            echo "WATERMELON_PACK=$pack" >> "$GITHUB_ENV"
+            echo "WATERMELON_ASSETS=$HOST/assets" >> "$GITHUB_ENV"
+          fi
         fi
         echo 'CARGO_PROFILE_RELEASE_INCREMENTAL=true' >> "$GITHUB_ENV"
         echo "WATERMELON_BENCHMARK=$GITHUB_ACTION_PATH/benchmark.sh" >> "$GITHUB_ENV"

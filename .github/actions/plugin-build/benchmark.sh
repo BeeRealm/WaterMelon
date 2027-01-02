@@ -14,6 +14,12 @@ build() {
 }
 
 build initial "$@"
+if [[ -n ${WATERMELON_PACK:-} ]]; then
+  test -d "$WATERMELON_ASSETS/datapack/data/minecraft"
+  cp -a "$WATERMELON_ASSETS/datapack" "$WATERMELON_PACK.tmp"
+  touch "$WATERMELON_PACK.tmp/.complete"
+  mv "$WATERMELON_PACK.tmp" "$WATERMELON_PACK"
+fi
 if [[ ${BENCHMARK:-false} == true ]]; then
   build unchanged "$@"
   git diff --exit-code -- src/lib.rs
@@ -25,4 +31,4 @@ if [[ ${BENCHMARK:-false} == true ]]; then
   trap - EXIT
   build restored "$@"
 fi
-echo "$WATERMELON_REVISION" > "${CARGO_TARGET_DIR%/target}/last-host"
+echo "$WATERMELON_REVISION" > "$WATERMELON_LAST_HOST"
